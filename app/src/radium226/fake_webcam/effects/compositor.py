@@ -7,6 +7,7 @@ else with NumPy: CuPy has NumPy's API, so it's the same code (`xp`).
 import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import numpy as np
 
 from ..model import Background, Effects
 from ..video.frame import Frame, Size
+from . import models
 from .face import FaceSwap, NoFaceError
 from .matting import Matting
 from .models import EffectsUnavailable
@@ -80,6 +82,12 @@ class Compositor:
         self._background_image: Frame | None = None
         self._matting: Matting | None = None
         self._face_swap: FaceSwap | None = None
+        # One change of effects at a time: models load once, even if asked twice.
+        self._changing = threading.Lock()
+        # What's being loaded, for the status ("Downloading ... 34 / 265 MB").
+        self.loading: str | None = None
+        # Called when `loading` changes (from the thread changing effects).
+        self.on_change: Callable[[], None] = lambda: None
         # Milliseconds per frame, smoothed.
         self.frame_time = 0.0
 
@@ -104,6 +112,32 @@ class Compositor:
 
         The first time, can download models (the face swap's: 450 MB).
         """
+        with self._changing:
+            try:
+                self._set_effects(effects)
+            finally:
+                self._loading(None)
+
+    def _loading(self, what: str | None) -> None:
+        if what != self.loading:
+            self.loading = what
+            self.on_change()
+
+    def _download(self, *needed: models.Model) -> None:
+        for model in needed:
+            if (self._models_dir / model.name).exists():
+                continue
+            label = f"Downloading {model.name}"
+            self._loading(f"{label}…")
+            models.ensure(
+                self._models_dir,
+                model,
+                lambda done, label=label, total=model.megabytes: self._loading(
+                    f"{label}: {done >> 20} / {total} MB"
+                ),
+            )
+
+    def _set_effects(self, effects: Effects) -> None:
         image = None
         if effects.background == Background.IMAGE:
             assert effects.background_image is not None
@@ -112,14 +146,19 @@ class Compositor:
                 raise ValueError(f"Can't read image {effects.background_image}")
             image = cover(raw, self._size)
         if effects.background != Background.NONE and self._matting is None:
+            self._download(models.RVM)
+            self._loading("Loading the segmentation…")
             self._matting = Matting(self._models_dir, gpu=self._gpu)
             log.info("Segmentation on %s, compositing on %s", self._matting.device,
                      self.compositing_device)  # fmt: skip
         if effects.face is not None:
             if self._face_swap is None:
+                self._download(models.YUNET, models.ARCFACE, models.INSWAPPER)
+                self._loading("Loading the face swap…")
                 self._face_swap = FaceSwap(self._models_dir, gpu=self._gpu)
                 log.info("Face swap on %s", self._face_swap.device)
             if self._face_swap.photo != effects.face:
+                self._loading("Reading the face in the photo…")
                 with self._lock:  # Not while a frame is being swapped.
                     self._face_swap.set_photo(effects.face)
         with self._lock:

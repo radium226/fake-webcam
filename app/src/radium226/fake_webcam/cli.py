@@ -73,6 +73,8 @@ def _format(status: Status) -> str:
         if parts:
             timing = f", {status.frame_time:g} ms/frame on {status.effects_device}"
             lines.append(f"Effects:   {', '.join(parts)}{timing}")
+    if status.effects_loading:
+        lines.append(f"Loading:   {status.effects_loading}")
     if status.warning:
         lines.append(f"Warning:   {status.warning}")
     return "\n".join(lines)

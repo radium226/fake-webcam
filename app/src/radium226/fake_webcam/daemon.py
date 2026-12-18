@@ -369,6 +369,7 @@ async def run(config: Config, paths: Paths) -> None:
     pipeline.compositor = Compositor(
         (config.width, config.height), paths.data_dir / "models", gpu=config.gpu
     )
+    pipeline.compositor.on_change = notifier.changed
     effects_file = paths.data_dir / "effects.json"
     microphone_service = FakeMicrophoneService(None, "Starting", notifier, config.sound_volume)
 

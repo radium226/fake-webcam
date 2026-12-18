@@ -290,7 +290,6 @@ class Popup(QWidget):
 
     def _pick_face(self) -> None:
         if path := self._open("Photo of the face", IMAGE_FILTER):
-            self._face.setText("Loading the face swap (the first time, a 450 MB download)…")
             self._change_effects(face=path)
 
     def _pick_background(self) -> None:
@@ -361,9 +360,12 @@ class Popup(QWidget):
             self._text.setText(effects.text or "")
         busy = effects.background != Background.NONE or effects.mirror or effects.text
         busy = busy or effects.face
-        self._effects_label.setText(
-            f"{status.frame_time:g} ms per frame, on {status.effects_device}" if busy else ""
-        )
+        if status.effects_loading:
+            self._effects_label.setText(status.effects_loading)
+        else:
+            self._effects_label.setText(
+                f"{status.frame_time:g} ms per frame, on {status.effects_device}" if busy else ""
+            )
 
     def _sync_source(self) -> None:
         if self._webcam is not None:

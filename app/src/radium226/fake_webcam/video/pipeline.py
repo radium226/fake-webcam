@@ -98,6 +98,7 @@ class Pipeline:
                 effects=self.compositor.effects if self.compositor else Effects(),
                 effects_device=self._effects_device(),
                 frame_time=round(self.compositor.frame_time, 1) if self.compositor else 0.0,
+                effects_loading=self.compositor.loading if self.compositor else None,
             )
 
     def _effects_device(self) -> str:

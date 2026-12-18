@@ -5,6 +5,7 @@ import logging
 import os
 import tempfile
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -68,8 +69,13 @@ INSWAPPER_FULL = Model(
 )
 
 
-def ensure(models_dir: Path, model: Model) -> Path:
-    """The model's path, downloading (and checking) it if needed."""
+def ensure(
+    models_dir: Path, model: Model, progress: Callable[[int], None] = lambda _: None
+) -> Path:
+    """The model's path, downloading (and checking) it if needed.
+
+    `progress` gets the bytes downloaded so far, every megabyte.
+    """
     path = models_dir / model.name
     if path.exists():
         return path
@@ -79,9 +85,12 @@ def ensure(models_dir: Path, model: Model) -> Path:
     digest = hashlib.sha256()
     try:
         with os.fdopen(fd, "wb") as f, urllib.request.urlopen(model.url, timeout=60) as response:
+            done = 0
             while chunk := response.read(1 << 20):
                 digest.update(chunk)
                 f.write(chunk)
+                done += len(chunk)
+                progress(done)
         if digest.hexdigest() != model.sha256:
             raise EffectsUnavailable(f"The downloaded {model.name} is corrupted")
         os.replace(temporary, path)

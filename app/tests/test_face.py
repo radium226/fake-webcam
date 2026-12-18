@@ -1,12 +1,15 @@
 """The face swap. Without a photo of a real face here, detection is only checked
 not to find faces where there are none; the swap itself is fed landmarks."""
 
+import threading
+import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
+from radium226.fake_webcam.effects import compositor as compositor_module
 from radium226.fake_webcam.effects import models as effect_models
 from radium226.fake_webcam.effects.compositor import Compositor
 from radium226.fake_webcam.effects.face import (
@@ -160,3 +163,49 @@ def test_photo_that_overflows_the_fast_swapper_uses_the_full_one(swap: FaceSwap)
         assert swap._pick_swapper(noise(2), LANDMARKS, identity) is full
     finally:
         swap._fast, swap._full, swap._swapper = fast, None, fast
+
+
+def test_models_load_once_with_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asking for the face swap twice at once (two clicks) downloads once."""
+    downloads: list[str] = []
+    swaps: list[object] = []
+
+    def ensure(models_dir: Path, model: effect_models.Model, progress) -> Path:  # type: ignore[no-untyped-def]
+        downloads.append(model.name)
+        time.sleep(0.05)  # The other request comes in meanwhile.
+        progress(3 << 20)
+        (models_dir / model.name).write_bytes(b"")
+        return models_dir / model.name
+
+    class FakeFaceSwap:
+        def __init__(self, *_: object, **__: object) -> None:
+            swaps.append(self)
+            self.photo: str | None = None
+            self.device = "cpu"
+
+        def set_photo(self, path: str) -> None:
+            self.photo = path
+
+        def reset(self) -> None:
+            pass
+
+    monkeypatch.setattr(effect_models, "ensure", ensure)
+    monkeypatch.setattr(compositor_module, "FaceSwap", FakeFaceSwap)
+    compositor = Compositor(SIZE, tmp_path, gpu=False)
+    seen: list[str | None] = []
+    compositor.on_change = lambda: seen.append(compositor.loading)
+
+    effects = Effects(face="young.jpg")
+    threads = [threading.Thread(target=compositor.set_effects, args=(effects,)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(downloads) == sorted(
+        m.name for m in (effect_models.YUNET, effect_models.ARCFACE, effect_models.INSWAPPER)
+    )
+    assert len(swaps) == 1
+    assert compositor.effects == effects
+    assert f"Downloading {effect_models.INSWAPPER.name}: 3 / 265 MB" in seen
+    assert compositor.loading is None and seen[-1] is None  # Done.

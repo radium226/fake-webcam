@@ -60,7 +60,9 @@ type Status (
   # Where effects run: cuda, cpu (or none).
   effectsDevice: string,
   # Milliseconds spent on effects per frame.
-  frameTime: float
+  frameTime: float,
+  # What effects are loading (e.g. downloading a model), if anything.
+  effectsLoading: ?string
 )
 
 # The current status.

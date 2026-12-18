@@ -142,6 +142,7 @@ class FaceSwap:
         if self._run(self._fast, crop, identity) is not None:
             return self._fast
         log.warning("The fast face swap fails with this photo: using the full one (slower)")
+        # Not through the compositor's progress: rare, and only once.
         if self._full is None:
             path = models.ensure(self._models_dir, models.INSWAPPER_FULL)
             self._full = models.session(path, gpu=self._gpu)

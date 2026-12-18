@@ -86,6 +86,8 @@ class Status:
     effects_device: str = "none"
     # Milliseconds spent on effects per frame.
     frame_time: float = 0.0
+    # What effects are loading (a model download...), if anything.
+    effects_loading: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -93,6 +95,7 @@ class Status:
             "effects": (self.effects or Effects()).to_json(),
             "effectsDevice": self.effects_device,
             "frameTime": self.frame_time,
+            **({"effectsLoading": self.effects_loading} if self.effects_loading else {}),
             "device": self.device,
             "width": self.width,
             "height": self.height,
@@ -125,6 +128,7 @@ class Status:
             effects=Effects.from_json(data.get("effects") or {}),
             effects_device=data.get("effectsDevice", "none"),
             frame_time=data.get("frameTime", 0.0),
+            effects_loading=data.get("effectsLoading"),
         )
 
 
