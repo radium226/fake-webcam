@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 import tempfile
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -80,6 +81,7 @@ def ensure(
     if path.exists():
         return path
     models_dir.mkdir(parents=True, exist_ok=True)
+    _remove_stale_parts(models_dir)
     log.info("Downloading %s (%d MB)", model.url, model.megabytes)
     fd, temporary = tempfile.mkstemp(dir=models_dir, suffix=".part")
     digest = hashlib.sha256()
@@ -99,6 +101,21 @@ def ensure(
     finally:
         Path(temporary).unlink(missing_ok=True)
     return path
+
+
+# A download writes every megabyte: a part untouched for this long is left
+# from a daemon that stopped mid-download.
+STALE_AFTER = 300.0
+
+
+def _remove_stale_parts(models_dir: Path) -> None:
+    now = time.time()
+    for part in models_dir.glob("*.part"):
+        try:
+            if now - part.stat().st_mtime > STALE_AFTER:
+                part.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def session(path: Path, *, gpu: bool) -> Any:

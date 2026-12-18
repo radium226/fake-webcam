@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import signal
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from importlib.resources import files
@@ -112,7 +113,7 @@ class FakeWebcamService:
             raise InvalidParameter("effects") from e
         try:
             # Can download the segmentation model, the first time.
-            await asyncio.to_thread(self._pipeline.set_effects, effects)
+            await off_loop(self._pipeline.set_effects, effects)
         except EffectsUnavailable as e:
             raise VarlinkError(f"{WEBCAM}.EffectsUnavailable", {"reason": str(e)}) from e
         except NoFaceError as e:
@@ -347,6 +348,39 @@ async def _check_visible(
         await asyncio.sleep(every)
 
 
+async def off_loop[T](function: Callable[..., T], *args: object) -> T:
+    """Like asyncio.to_thread, but the daemon doesn't wait for it to stop.
+
+    For what can take long (downloading a model on a slow network): with
+    asyncio.to_thread, stopping waits for it.
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[T] = loop.create_future()
+
+    def settle(result: T | None, error: BaseException | None) -> None:
+        if future.done():  # Cancelled meanwhile.
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)  # type: ignore[arg-type]
+
+    def run() -> None:
+        try:
+            outcome: tuple[T | None, BaseException | None] = (function(*args), None)
+        except BaseException as e:
+            outcome = (None, e)
+        try:
+            loop.call_soon_threadsafe(settle, *outcome)
+        except RuntimeError:  # The loop is closed: the daemon stopped.
+            pass
+
+    threading.Thread(
+        target=run, name=getattr(function, "__name__", "off-loop"), daemon=True
+    ).start()
+    return await future
+
+
 def save_effects(path: Path, effects: Effects) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(effects.to_json()))
@@ -357,7 +391,7 @@ async def _restore_effects(pipeline: Pipeline, path: Path) -> None:
         return
     try:
         effects = Effects.from_json(json.loads(path.read_text()))
-        await asyncio.to_thread(pipeline.set_effects, effects)
+        await off_loop(pipeline.set_effects, effects)
     except (ValueError, EffectsUnavailable) as e:
         log.warning("Can't restore the effects: %s", e)
 
