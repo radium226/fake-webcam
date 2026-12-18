@@ -96,6 +96,7 @@ def _format_microphone(status: MicrophoneStatus | str) -> str:
         f"Microphone: {status.source}",
         f"Real one:   {real} ({state})",
         f"Listeners:  {status.consumers}",
+        f"You hear:   {'what plays' if status.monitor else 'nothing'}",
     ]
     for p in status.playing:
         flags = ", ".join(f for f, on in (("loop", p.loop), ("replace", p.replace)) if on)
@@ -269,6 +270,13 @@ def mic_mute() -> None:
 def mic_unmute() -> None:
     """Unmute the real microphone."""
     run_client(lambda client: client.microphone.set_muted(False))
+
+
+@mic.command("monitor")
+@click.argument("state", type=click.Choice(["on", "off"]))
+def mic_monitor(state: str) -> None:
+    """Hear (on) or not (off) what plays into the microphone."""
+    run_client(lambda client: client.microphone.set_monitor(state == "on"))
 
 
 @mic.command("volume")

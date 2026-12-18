@@ -38,6 +38,9 @@ class MicrophoneClient:
     async def set_volume(self, volume: float) -> None:
         await self._client.call(f"{MICROPHONE}.SetVolume", {"volume": volume})
 
+    async def set_monitor(self, monitor: bool) -> None:
+        await self._client.call(f"{MICROPHONE}.SetMonitor", {"monitor": monitor})
+
     async def play(
         self, path: str, *, volume: float = 1.0, loop: bool = False, replace: bool = False
     ) -> int:

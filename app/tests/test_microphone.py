@@ -40,6 +40,17 @@ def pactl(*args: str) -> str:
 
 
 @pytest.fixture
+def ears() -> Iterator[str]:
+    """A sink standing for your headphones: never play into the real ones."""
+    sink = f"{NAME}-ears"
+    module = pactl(
+        "load-module", "module-null-sink", f"sink_name={sink}", "sink_properties=node.hidden=true"
+    ).strip()
+    yield sink
+    pactl("unload-module", module)
+
+
+@pytest.fixture
 def real_microphone() -> Iterator[str]:
     """A sink standing for the room: its monitor is our "real" microphone."""
     sink = f"{NAME}-room"
@@ -60,7 +71,7 @@ def tone(path: Path, frequency: int, seconds: float) -> Path:
 
 
 @pytest.fixture
-def home(tmp_path: Path, real_microphone: str) -> Path:
+def home(tmp_path: Path, real_microphone: str, ears: str) -> Path:
     sounds = tmp_path / "sounds"
     sounds.mkdir()
     tone(sounds / "beep.wav", 1000, 3)
@@ -71,6 +82,7 @@ def home(tmp_path: Path, real_microphone: str) -> Path:
         f'microphone = "{real_microphone}.monitor"\n'
         f'sounds_dir = "{sounds}"\n'
         "release_after = 0.5\n"
+        f'monitor_sink = "{ears}"\n'
     )
     return tmp_path
 
@@ -111,10 +123,10 @@ async def client(daemon: Path) -> AsyncIterator[FakeWebcamClient]:
         yield client
 
 
-async def record(seconds: float = 1.5) -> float:
-    """Record from the fake microphone: its mean volume, in dB."""
+async def record(seconds: float = 1.5, source: str = f"{NAME}-mic") -> float:
+    """Record from the fake microphone (or `source`): its mean volume, in dB."""
     process = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-hide_banner", "-f", "pulse", "-i", f"{NAME}-mic", "-t", str(seconds),
+        "ffmpeg", "-hide_banner", "-f", "pulse", "-i", source, "-t", str(seconds),
         "-af", "volumedetect", "-f", "null", "-",
         stderr=asyncio.subprocess.PIPE,
     )  # fmt: skip
@@ -230,3 +242,30 @@ def test_cleans_up_after_a_crash(home: Path) -> None:
         # Only the daemon's own (PipeWire may give it the leftover's index back).
         assert modules.count(f"sink_name={NAME}-mix") == 1
         assert f'description="Fake Microphone ({NAME}) mix"' in modules
+
+
+async def test_you_hear_what_plays(client: FakeWebcamClient, ears: str, tmp_path: Path) -> None:
+    assert (await client.microphone.status()).monitor
+    # Looped: it must outlive all the recordings below.
+    await client.microphone.play(str(tone(tmp_path / "t.wav", 600, 1)), loop=True)
+    assert await record(source=f"{ears}.monitor") > SILENCE
+
+    await client.microphone.set_monitor(False)
+    assert not (await client.microphone.status()).monitor
+    assert await record(1, source=f"{ears}.monitor") < SILENCE
+    # The fake microphone still gets it.
+    assert await record(1) > SILENCE
+
+
+async def test_you_dont_hear_yourself(
+    client: FakeWebcamClient, real_microphone: str, ears: str
+) -> None:
+    voice = await speak(real_microphone, 4)
+    try:
+        recording = asyncio.create_task(record(3))  # someone listens: the mic opens
+        await asyncio.sleep(1.5)
+        assert await record(1, source=f"{ears}.monitor") < SILENCE
+        assert await recording > SILENCE
+    finally:
+        voice.terminate()
+        await voice.wait()

@@ -157,6 +157,11 @@ class Popup(QWidget):
         row.addWidget(self._replace)
         self._loop_audio = QCheckBox("Loop")
         row.addWidget(self._loop_audio)
+        self._hear = QCheckBox("Hear it", toolTip="Hear what plays, in your own output")
+        self._hear.clicked.connect(
+            lambda checked: self._bridge.do(lambda c: c.microphone.set_monitor(checked))
+        )
+        row.addWidget(self._hear)
         self._stop = QPushButton("Stop", toolTip="Stop all the sounds")
         self._stop.clicked.connect(lambda: self._bridge.do(lambda c: c.microphone.stop()))
         row.addWidget(self._stop)
@@ -270,6 +275,7 @@ class Popup(QWidget):
             text += f"<br><span style='color:#f85149'>{status.error}</span>"
         self._microphone_label.setText(text)
         self._mute.setChecked(status.muted)
+        self._hear.setChecked(status.monitor)
         self._mute.setText("Unmute" if status.muted else "Mute")
         if not self._volume.isSliderDown():
             self._volume.setValue(round(status.volume * 100))

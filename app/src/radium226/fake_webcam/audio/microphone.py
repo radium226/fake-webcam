@@ -1,10 +1,12 @@
 """The fake microphone, made of PipeWire modules:
 
-    real microphone --(loopback)--> {name}-mix --(monitor, remap)--> {name}-mic
-    sounds, music, video audio ---------^                            "Fake Microphone"
+    real microphone ----(loopback)-------------> {name}-mix --(remap)--> {name}-mic
+    sounds, music, video -> {name}-sounds --(loopback)--^                "Fake Microphone"
+                                          `-(loopback)--> your headphones ("monitor")
 
 `{name}-mix` is a hidden sink where everything is mixed, `{name}-mic` is the
-source apps pick as their microphone. Like the camera, the real microphone is
+source apps pick as their microphone. What we play goes through `{name}-sounds`
+so that you can hear it too (your own voice, you don't). Like the camera, the real microphone is
 only forwarded while some app records from the fake one, and never while muted
 (nor while a sound plays in "replace" mode): muting closes it.
 """
@@ -41,11 +43,19 @@ class FakeMicrophone:
         microphone: str,
         sounds_dir: Path,
         release_after: float,
+        monitor: bool = True,
+        monitor_sink: str = "",
         on_change: Callable[[], None] = lambda: None,
     ) -> None:
         self.name = name
         self.mix = f"{name}-mix"
         self.source = f"{name}-mic"
+        # Where to play sounds, music and video audio.
+        self.sounds_sink = f"{name}-sounds"
+        self._monitor = monitor
+        # Where we hear them; empty means the default output, following it.
+        self._monitor_sink = monitor_sink
+        self._monitor_module: int | None = None
         self._wanted_microphone = microphone
         self._sounds_dir = sounds_dir
         self._release_after = release_after
@@ -89,6 +99,28 @@ class FakeMicrophone:
                 " device.icon_name=audio-input-microphone",
             )
         )
+        self._modules.append(
+            await pulse.load_module(
+                "module-null-sink",
+                f"sink_name={self.sounds_sink}",
+                f'sink_properties=device.description="{description} sounds" node.hidden=true',
+                "channels=2",
+                "rate=48000",
+            )
+        )
+        self._modules.append(
+            await pulse.load_module(
+                "module-loopback",
+                f"source={self.sounds_sink}.monitor",
+                f"sink={self.mix}",
+                "latency_msec=20",
+                "source_dont_move=true",
+                "sink_dont_move=true",
+                f"sink_input_properties=media.name={self.name}-sounds-to-mix",
+            )
+        )
+        if self._monitor:
+            await self._open_monitor()
         sources = {s.name: s for s in await pulse.sources()}
         self._source_index = sources[self.source].index
         self._microphone = await self._pick_microphone(self._wanted_microphone)
@@ -103,6 +135,7 @@ class FakeMicrophone:
         for player in list(self._players.values()):
             await self._kill(player)
         await self._close_loopback()
+        await self._close_monitor()
         for index in reversed(self._modules):
             with contextlib.suppress(pulse.PulseError):
                 await pulse.unload_module(index)
@@ -112,14 +145,45 @@ class FakeMicrophone:
         """Modules of ours left by a daemon that didn't stop cleanly."""
         for module in await pulse.modules():
             argument = module.argument
-            if (
-                f"sink_name={self.mix} " in f"{argument} "
-                or f"source_name={self.source} " in f"{argument} "
-                or (module.name == "module-loopback" and f"sink={self.mix} " in f"{argument} ")
-            ):
+            tokens = set(argument.split())
+            if tokens & {
+                f"sink_name={self.mix}",
+                f"sink_name={self.sounds_sink}",
+                f"source_name={self.source}",
+                f"sink={self.mix}",
+                f"source={self.sounds_sink}.monitor",
+            }:
                 log.info("Unloading leftover module %d (%s)", module.index, module.name)
                 with contextlib.suppress(pulse.PulseError):
                     await pulse.unload_module(module.index)
+
+    # --- Hearing what we play ----------------------------------------------------
+
+    async def _open_monitor(self) -> None:
+        args = [f"sink={self._monitor_sink}"] if self._monitor_sink else []
+        self._monitor_module = await pulse.load_module(
+            "module-loopback",
+            f"source={self.sounds_sink}.monitor",
+            *args,
+            "latency_msec=20",
+            "source_dont_move=true",
+            f"sink_input_properties=media.name={self.name}-monitor",
+        )
+
+    async def _close_monitor(self) -> None:
+        if self._monitor_module is not None:
+            with contextlib.suppress(pulse.PulseError):
+                await pulse.unload_module(self._monitor_module)
+            self._monitor_module = None
+
+    async def set_monitor(self, monitor: bool) -> None:
+        async with self._lock:
+            self._monitor = monitor
+            if monitor and self._monitor_module is None:
+                await self._open_monitor()
+            elif not monitor:
+                await self._close_monitor()
+        self._on_change()
 
     # --- Status ----------------------------------------------------------------
 
@@ -130,6 +194,7 @@ class FakeMicrophone:
             microphone_open=self._loopback is not None,
             muted=self._muted,
             volume=self._volume,
+            monitor=self._monitor_module is not None,
             consumers=self._consumers,
             playing=tuple(p.playback for p in self._players.values()),
             error=self._error,
@@ -272,7 +337,7 @@ class FakeMicrophone:
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
             "-re", *(["-stream_loop", "-1"] if loop else []), "-i", str(path),
             "-vn", "-af", f"volume={volume}",
-            "-f", "pulse", "-name", self.name, "-device", self.mix,
+            "-f", "pulse", "-name", self.name, "-device", self.sounds_sink,
             f"{self.name}-play-{playback.id}",
         ]  # fmt: skip
         process = await asyncio.create_subprocess_exec(

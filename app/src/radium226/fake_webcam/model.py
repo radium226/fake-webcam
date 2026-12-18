@@ -181,6 +181,8 @@ class MicrophoneStatus:
     volume: float
     consumers: int
     playing: tuple[Playback, ...] = ()
+    # Whether you hear what plays into the microphone.
+    monitor: bool = False
     error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
@@ -189,6 +191,7 @@ class MicrophoneStatus:
             "microphoneOpen": self.microphone_open,
             "muted": self.muted,
             "volume": self.volume,
+            "monitor": self.monitor,
             "consumers": self.consumers,
             "playing": [p.to_json() for p in self.playing],
         }
@@ -209,5 +212,6 @@ class MicrophoneStatus:
             volume=data["volume"],
             consumers=data["consumers"],
             playing=tuple(Playback.from_json(p) for p in data["playing"]),
+            monitor=data.get("monitor", False),
             error=data.get("error"),
         )

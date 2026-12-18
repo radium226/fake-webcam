@@ -35,6 +35,8 @@ type Status (
   muted: bool,
   # Volume of the real microphone (1.0 = unchanged).
   volume: float,
+  # Whether you hear (in your own output) what plays into the microphone.
+  monitor: bool,
   # How many apps are recording from the fake microphone.
   consumers: int,
   playing: []Playback,
@@ -59,6 +61,9 @@ method SetMuted(muted: bool) -> ()
 
 # Change the volume of the real microphone.
 method SetVolume(volume: float) -> ()
+
+# Hear (or not) what plays into the microphone, in your own output.
+method SetMonitor(monitor: bool) -> ()
 
 # Play an audio (or video) file into the fake microphone.
 method Play(path: string, volume: ?float, loop: ?bool, replace: ?bool) -> (id: int)

@@ -137,6 +137,7 @@ class FakeMicrophoneService:
                 "SetMicrophone": self.set_microphone,
                 "SetMuted": self.set_muted,
                 "SetVolume": self.set_volume,
+                "SetMonitor": self.set_monitor,
                 "Play": self.play,
                 "Stop": self.stop,
                 "ListSounds": self.list_sounds,
@@ -175,6 +176,10 @@ class FakeMicrophoneService:
 
     async def set_volume(self, parameters: dict[str, Any]) -> dict[str, Any]:
         await self._mic.set_volume(float(_get(parameters, "volume", (int, float))))
+        return {}
+
+    async def set_monitor(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        await self._mic.set_monitor(_get(parameters, "monitor", bool))
         return {}
 
     async def play(self, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -228,6 +233,8 @@ async def _start_microphone(
         if config.sounds_dir
         else paths.data_dir / "sounds",
         release_after=config.release_after,
+        monitor=config.monitor,
+        monitor_sink=config.monitor_sink,
         on_change=notifier.changed,
     )
     try:
@@ -245,7 +252,7 @@ async def run(config: Config, paths: Paths) -> None:
     pipeline = Pipeline(config, on_change=notifier.changed)
     microphone, unavailable = await _start_microphone(config, paths, notifier)
     if microphone is not None:
-        pipeline.audio_sink = microphone.mix
+        pipeline.audio_sink = microphone.sounds_sink
 
     server = Server(
         ServiceInfo(

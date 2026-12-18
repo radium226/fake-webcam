@@ -70,6 +70,10 @@ class Config:
     sounds_dir: str = ""
     # Volume of the soundboard (1.0 = unchanged).
     sound_volume: float = 1.0
+    # Hear what plays into the fake microphone (sounds, music, videos)...
+    monitor: bool = True
+    # ...in this PipeWire sink; empty means the default output.
+    monitor_sink: str = ""
 
     @classmethod
     def load(cls, path: Path, env: Mapping[str, str] = os.environ) -> Self:
