@@ -15,7 +15,7 @@ from . import __version__, systemd
 from .audio import pulse
 from .audio.microphone import FakeMicrophone
 from .config import Config, Paths
-from .effects.compositor import Compositor, MattingUnavailable
+from .effects.compositor import Compositor, EffectsUnavailable, NoFaceError
 from .model import Effects, Source
 from .varlink import Interface, InvalidParameter, Server, ServiceInfo, VarlinkError
 from .video.pipeline import VIRTUAL_DEVICES, NothingToLoopError, Pipeline
@@ -113,10 +113,14 @@ class FakeWebcamService:
         try:
             # Can download the segmentation model, the first time.
             await asyncio.to_thread(self._pipeline.set_effects, effects)
-        except MattingUnavailable as e:
+        except EffectsUnavailable as e:
             raise VarlinkError(f"{WEBCAM}.EffectsUnavailable", {"reason": str(e)}) from e
+        except NoFaceError as e:
+            raise VarlinkError(f"{WEBCAM}.NoFaceInPhoto", {"path": e.path}) from e
         except ValueError as e:
-            raise VarlinkError(f"{WEBCAM}.FileNotFound", {"path": effects.background_image}) from e
+            unreadable = [effects.background_image, effects.face]
+            path = next((p for p in unreadable if p and not Path(p).expanduser().is_file()), None)
+            raise VarlinkError(f"{WEBCAM}.FileNotFound", {"path": path or str(e)}) from e
         save_effects(self._effects_file, effects)
         return {}
 
@@ -354,7 +358,7 @@ async def _restore_effects(pipeline: Pipeline, path: Path) -> None:
     try:
         effects = Effects.from_json(json.loads(path.read_text()))
         await asyncio.to_thread(pipeline.set_effects, effects)
-    except (ValueError, MattingUnavailable) as e:
+    except (ValueError, EffectsUnavailable) as e:
         log.warning("Can't restore the effects: %s", e)
 
 

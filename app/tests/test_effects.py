@@ -7,8 +7,9 @@ import pytest
 
 from radium226.fake_webcam.client import FakeWebcamClient
 from radium226.fake_webcam.effects import compositor as compositor_module
+from radium226.fake_webcam.effects import models as effect_models
 from radium226.fake_webcam.effects.compositor import Compositor, banner, blur, cover
-from radium226.fake_webcam.effects.matting import MODEL_NAME, Matting, ensure_model
+from radium226.fake_webcam.effects.matting import Matting
 from radium226.fake_webcam.model import Background, Effects
 from radium226.fake_webcam.varlink import VarlinkError
 
@@ -19,7 +20,7 @@ SIZE = (320, 180)
 def models() -> Path:
     """The segmentation model, downloaded once for all test runs."""
     cache = Path.home() / ".cache" / "fake-webcam-tests"
-    ensure_model(cache)
+    effect_models.ensure(cache, effect_models.RVM)
     return cache
 
 
@@ -63,7 +64,7 @@ def test_text_everywhere(tmp_path: Path) -> None:
 
 
 def test_matting(models: Path) -> None:
-    matting = Matting(models / MODEL_NAME, gpu=False)
+    matting = Matting(models, gpu=False)
     alpha = matting.alpha(gradient())
     assert alpha.shape == (SIZE[1], SIZE[0])
     assert alpha.dtype == np.float32

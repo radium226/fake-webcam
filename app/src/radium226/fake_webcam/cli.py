@@ -64,6 +64,8 @@ def _format(status: Status) -> str:
             parts.append(f"blurred background ({effects.blur})")
         elif effects.background == Background.IMAGE:
             parts.append(f"background {effects.background_image}")
+        if effects.face:
+            parts.append(f"face swapped with {effects.face}")
         if effects.mirror:
             parts.append("mirror")
         if effects.text:
@@ -232,6 +234,12 @@ def show_image(path: Path) -> None:
     help="Put this image behind you.",
 )
 @click.option("--no-background", is_flag=True, help="Keep the real background.")
+@click.option(
+    "--face",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Swap your face with the face in this photo.",
+)
+@click.option("--no-face", is_flag=True, help="Your real face.")
 @click.option("--mirror/--no-mirror", default=None, help="Flip left and right.")
 @click.option("--text", help='A banner at the bottom ("" to remove it).')
 @click.option("--clear", is_flag=True, help="No effects at all.")
@@ -240,6 +248,8 @@ def effects(
     strength: int | None,
     background: Path | None,
     no_background: bool,
+    face: Path | None,
+    no_face: bool,
     mirror: bool | None,
     text: str | None,
     clear: bool,
@@ -256,6 +266,10 @@ def effects(
             changes["background_image"] = str(background.absolute())
         if no_background:
             changes["background"] = Background.NONE
+        if face is not None:
+            changes["face"] = str(face.absolute())
+        if no_face:
+            changes["face"] = None
         if strength is not None:
             changes["blur"] = strength
         if mirror is not None:

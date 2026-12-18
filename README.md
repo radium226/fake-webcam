@@ -16,6 +16,7 @@ fake-webcam show freeze               # the current frame, frozen
 fake-webcam show video talk.mp4       # a video (its sound goes to the microphone)
 fake-webcam show camera               # back to the real camera
 fake-webcam effects --blur            # blur your background (--background IMG, --mirror, --text BRB)
+fake-webcam effects --face young.jpg  # swap your face with the one in the photo (--no-face)
 fake-webcam mic mute                  # close the real microphone
 fake-webcam play music.mp3 --replace  # music instead of your voice
 fake-webcam sound play airhorn        # the soundboard: ~/.local/share/fake-webcam/sounds/

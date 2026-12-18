@@ -16,11 +16,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# GPU frame processing (CuPy) and person segmentation (ONNX Runtime on CUDA).
+# GPU frame processing (CuPy), person segmentation and face swap (ONNX Runtime on CUDA).
 # The CUDA 13 runtime libraries come as wheels (no system CUDA needed).
 gpu = [
     "cupy-cuda13x[ctk]>=14",
     "onnxruntime-gpu[cuda,cudnn]>=1.23",
+    # Reads the face swap model's identity mapping (emap).
+    "onnx>=1.19",
 ]
 
 [project.scripts]

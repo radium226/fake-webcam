@@ -1,0 +1,162 @@
+"""The face swap. Without a photo of a real face here, detection is only checked
+not to find faces where there are none; the swap itself is fed landmarks."""
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from radium226.fake_webcam.effects import models as effect_models
+from radium226.fake_webcam.effects.compositor import Compositor
+from radium226.fake_webcam.effects.face import (
+    ARCFACE_TEMPLATE,
+    SWAP_SIZE,
+    FaceSwap,
+    NoFaceError,
+    alignment,
+    feather_mask,
+    ordered,
+    paste,
+)
+from radium226.fake_webcam.model import Effects
+
+SIZE = (640, 360)
+
+
+@pytest.fixture(scope="session")
+def models() -> Path:
+    """The models, downloaded once for all test runs (the swap's: 450 MB)."""
+    cache = Path.home() / ".cache" / "fake-webcam-tests"
+    for model in (effect_models.YUNET, effect_models.ARCFACE, effect_models.INSWAPPER):
+        effect_models.ensure(cache, model)
+    return cache
+
+
+@pytest.fixture(scope="session")
+def swap(models: Path) -> FaceSwap:
+    return FaceSwap(models, gpu=True)
+
+
+def noise(seed: int = 0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    small = rng.integers(0, 255, (SIZE[1] // 8, SIZE[0] // 8, 3), dtype=np.uint8)
+    return cv2.resize(small, SIZE, interpolation=cv2.INTER_CUBIC)
+
+
+# A face in the middle of the frame: the template, scaled up 2.5× and moved.
+LANDMARKS = ARCFACE_TEMPLATE * 2.5 + (180, 40)
+
+
+def test_ordered() -> None:
+    swapped = LANDMARKS[[1, 0, 2, 4, 3]]  # Eyes and mouth corners the other way.
+    assert np.allclose(ordered(swapped), LANDMARKS)
+
+
+def test_alignment_maps_landmarks_to_the_template() -> None:
+    matrix = alignment(LANDMARKS, SWAP_SIZE)
+    mapped = np.hstack([LANDMARKS, np.ones((5, 1))]) @ matrix.T
+    assert np.allclose(mapped, ARCFACE_TEMPLATE * SWAP_SIZE / 112, atol=0.5)
+
+
+def test_paste_only_touches_the_face() -> None:
+    frame = np.zeros((SIZE[1], SIZE[0], 3), np.uint8)
+    face = np.full((SWAP_SIZE, SWAP_SIZE, 3), 255, np.uint8)
+    matrix = alignment(LANDMARKS, SWAP_SIZE)
+    out = paste(frame, face, feather_mask(SWAP_SIZE), matrix)
+    nose = LANDMARKS[2].astype(int)
+    assert out[nose[1], nose[0]].min() > 200  # The face is there...
+    assert out[5, 5].max() == 0 and out[-5, -5].max() == 0  # ...and only there.
+
+
+def test_paste_out_of_the_frame() -> None:
+    frame = noise()
+    matrix = alignment(LANDMARKS + (5000, 5000), SWAP_SIZE)
+    face = np.zeros((SWAP_SIZE, SWAP_SIZE, 3), np.uint8)
+    assert np.array_equal(paste(frame, face, feather_mask(SWAP_SIZE), matrix), frame)
+
+
+def test_no_face_in_photo(swap: FaceSwap, tmp_path: Path) -> None:
+    photo = tmp_path / "landscape.png"
+    cv2.imwrite(str(photo), noise())
+    with pytest.raises(NoFaceError):
+        swap.set_photo(str(photo))
+
+
+def test_unreadable_photo(swap: FaceSwap, tmp_path: Path) -> None:
+    photo = tmp_path / "broken.jpg"
+    photo.write_text("not an image")
+    with pytest.raises(ValueError):
+        swap.set_photo(str(photo))
+
+
+def test_swap(swap: FaceSwap) -> None:
+    frame = noise(1)
+    identity = swap.identity(noise(2), LANDMARKS)
+    assert identity.shape == (1, 512) and identity.dtype == np.float32
+    assert np.isclose(np.linalg.norm(identity), 1, atol=1e-4)
+    # An identity from noise can overflow the fast swapper on CUDA (see
+    # test_photo_that_overflows_the_fast_swapper_uses_the_full_one): a random
+    # one doesn't.
+    rng = np.random.default_rng(0)
+    identity = rng.standard_normal((1, 512)).astype(np.float32)
+    identity /= np.linalg.norm(identity)
+    out = swap.swap(frame, LANDMARKS, identity)
+    assert out.shape == frame.shape and out.dtype == np.uint8
+    nose = LANDMARKS[2].astype(int)
+    around = (slice(nose[1] - 20, nose[1] + 20), slice(nose[0] - 20, nose[0] + 20))
+    assert not np.array_equal(out[around], frame[around])  # Redrawn...
+    assert np.array_equal(out[:20, -20:], frame[:20, -20:])  # ...only the face.
+
+
+def test_no_face_in_frame_leaves_it_alone(swap: FaceSwap) -> None:
+    swap._identity = swap.identity(noise(2), LANDMARKS)
+    swap.reset()
+    frame = noise(3)
+    assert np.array_equal(swap.apply(frame), frame)
+
+
+def test_holds_the_last_face_briefly(swap: FaceSwap) -> None:
+    swap.reset()
+    assert swap._track(LANDMARKS) is not None
+    assert np.allclose(swap._track(None), LANDMARKS)  # A missed frame: still there.
+    for _ in range(20):
+        held = swap._track(None)
+    assert held is None  # Gone for long: your face again.
+
+
+def test_compositor_without_a_face_in_the_photo(models: Path, tmp_path: Path) -> None:
+    photo = tmp_path / "landscape.png"
+    cv2.imwrite(str(photo), noise())
+    compositor = Compositor(SIZE, models, gpu=False)
+    with pytest.raises(NoFaceError):
+        compositor.set_effects(Effects(face=str(photo)))
+    assert compositor.effects == Effects()  # Unchanged.
+
+
+class Overflowing:
+    """A swapper that overflows (all NaN), like the half precision one can."""
+
+    def run(self, _outputs: object, _inputs: object) -> list[np.ndarray]:
+        return [np.full((1, 3, SWAP_SIZE, SWAP_SIZE), np.nan, np.float32)]
+
+
+def test_overflowing_swap_shows_the_frame_as_it_is(swap: FaceSwap) -> None:
+    frame = noise(4)
+    identity = swap.identity(noise(2), LANDMARKS)
+    fast = swap._swapper
+    swap._swapper = Overflowing()
+    try:
+        assert np.array_equal(swap.swap(frame, LANDMARKS, identity), frame)
+    finally:
+        swap._swapper = fast
+
+
+def test_photo_that_overflows_the_fast_swapper_uses_the_full_one(swap: FaceSwap) -> None:
+    fast, full = swap._fast, object()
+    swap._fast, swap._full = Overflowing(), full  # The full one "already loaded".
+    try:
+        identity = swap.identity(noise(2), LANDMARKS)
+        assert swap._pick_swapper(noise(2), LANDMARKS, identity) is full
+    finally:
+        swap._fast, swap._full, swap._swapper = fast, None, fast

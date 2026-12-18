@@ -182,6 +182,19 @@ class Popup(QWidget):
         row.addWidget(clear)
         layout.addLayout(row)
 
+        row = QHBoxLayout()
+        self._face = QLabel()
+        self._face.setStyleSheet("color: gray")
+        row.addWidget(self._face, 1)
+        face = QPushButton("Face…")
+        face.setToolTip("Swap your face with the face in a photo")
+        face.clicked.connect(self._pick_face)
+        row.addWidget(face)
+        real = QPushButton("Real face")
+        real.clicked.connect(lambda: self._change_effects(face=None))
+        row.addWidget(real)
+        layout.addLayout(row)
+
         self._effects_label = QLabel()
         self._effects_label.setStyleSheet("color: gray")
         layout.addWidget(self._effects_label)
@@ -275,6 +288,11 @@ class Popup(QWidget):
         self._effects_label.setText("Applying…")
         self._bridge.do(lambda c: c.set_effects(effects))
 
+    def _pick_face(self) -> None:
+        if path := self._open("Photo of the face", IMAGE_FILTER):
+            self._face.setText("Loading the face swap (the first time, a 450 MB download)…")
+            self._change_effects(face=path)
+
     def _pick_background(self) -> None:
         if path := self._open("Background image", IMAGE_FILTER):
             self._change_effects(background=Background.IMAGE, background_image=path)
@@ -338,9 +356,11 @@ class Popup(QWidget):
             self._blur.setValue(effects.blur)
         self._blur.setEnabled(effects.background == Background.BLUR)
         self._mirror.setChecked(effects.mirror)
+        self._face.setText(f"Face: {Path(effects.face).name}" if effects.face else "Your face")
         if not self._text.hasFocus():
             self._text.setText(effects.text or "")
         busy = effects.background != Background.NONE or effects.mirror or effects.text
+        busy = busy or effects.face
         self._effects_label.setText(
             f"{status.frame_time:g} ms per frame, on {status.effects_device}" if busy else ""
         )

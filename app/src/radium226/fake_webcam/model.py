@@ -251,6 +251,8 @@ class Effects:
     mirror: bool = False
     # A banner at the bottom ("Be right back").
     text: str | None = None
+    # A photo: your face is swapped with the face in it.
+    face: str | None = None
 
     def __post_init__(self) -> None:
         if self.background == Background.IMAGE and not self.background_image:
@@ -268,6 +270,8 @@ class Effects:
             data["backgroundImage"] = self.background_image
         if self.text:
             data["text"] = self.text
+        if self.face:
+            data["face"] = self.face
         return data
 
     @classmethod
@@ -278,4 +282,5 @@ class Effects:
             blur=int(data.get("blur", 25)),
             mirror=bool(data.get("mirror", False)),
             text=data.get("text") or None,
+            face=data.get("face") or None,
         )

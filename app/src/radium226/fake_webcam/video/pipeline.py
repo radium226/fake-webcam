@@ -15,7 +15,7 @@ from pathlib import Path
 import cv2
 
 from ..config import Config
-from ..effects.compositor import Compositor, MattingUnavailable
+from ..effects.compositor import Compositor, EffectsUnavailable
 from ..model import Camera, Effects, Source, SourceKind, Status
 from . import devices
 from .ffmpeg import FrameWriter, NullWriter
@@ -103,13 +103,12 @@ class Pipeline:
     def _effects_device(self) -> str:
         if self.compositor is None:
             return "none"
-        matting = self.compositor.matting_device
-        return matting or self.compositor.compositing_device
+        return self.compositor.device
 
     def set_effects(self, effects: Effects) -> None:
-        """Raises MattingUnavailable, ValueError."""
+        """Raises EffectsUnavailable, ValueError."""
         if self.compositor is None:
-            raise MattingUnavailable("No effects in this daemon")
+            raise EffectsUnavailable("No effects in this daemon")
         self.compositor.set_effects(effects)
         self._on_change()
 

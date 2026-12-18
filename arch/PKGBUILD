@@ -24,7 +24,8 @@ depends=(
 )
 optdepends=(
   'python-cupy: GPU frame compositing (CUDA)'
-  'python-onnxruntime-cuda: GPU background segmentation'
+  'python-onnxruntime-cuda: GPU background segmentation and face swap'
+  'python-onnx: face swap'
 )
 makedepends=('uv' 'python-installer')
 backup=('etc/modprobe.d/fake-webcam.conf')

@@ -1,4 +1,4 @@
-"""Effects on the camera's frames: background (blur or image), mirror, text banner.
+"""Effects on the camera's frames: face swap, background (blur or image), mirror, banner.
 
 The blend of person and background runs on the GPU with CuPy when it can,
 else with NumPy: CuPy has NumPy's API, so it's the same code (`xp`).
@@ -15,7 +15,9 @@ import numpy as np
 
 from ..model import Background, Effects
 from ..video.frame import Frame, Size
-from .matting import Matting, MattingUnavailable, ensure_model
+from .face import FaceSwap, NoFaceError
+from .matting import Matting
+from .models import EffectsUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +79,7 @@ class Compositor:
         self._effects = Effects()
         self._background_image: Frame | None = None
         self._matting: Matting | None = None
+        self._face_swap: FaceSwap | None = None
         # Milliseconds per frame, smoothed.
         self.frame_time = 0.0
 
@@ -88,8 +91,19 @@ class Compositor:
     def matting_device(self) -> str | None:
         return self._matting.device if self._matting is not None else None
 
+    @property
+    def device(self) -> str:
+        """Where the models run (where compositing runs, without models)."""
+        for model in (self._face_swap, self._matting):
+            if model is not None:
+                return model.device
+        return self.compositing_device
+
     def set_effects(self, effects: Effects) -> None:
-        """Raises MattingUnavailable or ValueError (unreadable image)."""
+        """Raises EffectsUnavailable, ValueError (unreadable image), NoFaceError.
+
+        The first time, can download models (the face swap's: 450 MB).
+        """
         image = None
         if effects.background == Background.IMAGE:
             assert effects.background_image is not None
@@ -98,9 +112,16 @@ class Compositor:
                 raise ValueError(f"Can't read image {effects.background_image}")
             image = cover(raw, self._size)
         if effects.background != Background.NONE and self._matting is None:
-            self._matting = Matting(ensure_model(self._models_dir), gpu=self._gpu)
+            self._matting = Matting(self._models_dir, gpu=self._gpu)
             log.info("Segmentation on %s, compositing on %s", self._matting.device,
                      self.compositing_device)  # fmt: skip
+        if effects.face is not None:
+            if self._face_swap is None:
+                self._face_swap = FaceSwap(self._models_dir, gpu=self._gpu)
+                log.info("Face swap on %s", self._face_swap.device)
+            if self._face_swap.photo != effects.face:
+                with self._lock:  # Not while a frame is being swapped.
+                    self._face_swap.set_photo(effects.face)
         with self._lock:
             self._effects, self._background_image = effects, image
 
@@ -108,12 +129,16 @@ class Compositor:
         """A cut (new source, camera reopened): matting starts afresh."""
         if self._matting is not None:
             self._matting.reset()
+        if self._face_swap is not None:
+            self._face_swap.reset()
 
     def apply(self, frame: Frame, *, person: bool) -> Frame:
         """`person`: whether the frame is the camera (else, only text applies)."""
         started = time.perf_counter()
         with self._lock:
             effects, image = self._effects, self._background_image
+            if person and effects.face is not None and self._face_swap is not None:
+                frame = self._face_swap.apply(frame)
         if person:
             if effects.background != Background.NONE and self._matting is not None:
                 background = image if image is not None else blur(frame, effects.blur)
@@ -136,4 +161,4 @@ class Compositor:
         return out.get() if xp is not np else out
 
 
-__all__ = ["Compositor", "MattingUnavailable", "blur", "banner", "cover"]
+__all__ = ["Compositor", "EffectsUnavailable", "NoFaceError", "blur", "banner", "cover"]

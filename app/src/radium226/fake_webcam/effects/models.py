@@ -1,0 +1,113 @@
+"""The models effects need: downloaded on first use, checked, and run with ONNX Runtime."""
+
+import hashlib
+import logging
+import os
+import tempfile
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+
+class EffectsUnavailable(Exception):
+    """An effect can't run: ONNX Runtime missing, model not downloadable..."""
+
+
+@dataclass(frozen=True)
+class Model:
+    name: str
+    url: str
+    sha256: str
+    # For the logs: it can take a while.
+    megabytes: int
+
+
+# Robust Video Matting (https://github.com/PeterL1n/RobustVideoMatting, GPL-3.0).
+RVM = Model(
+    "rvm_mobilenetv3_fp32.onnx",
+    "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/"
+    "rvm_mobilenetv3_fp32.onnx",
+    "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
+    15,
+)
+# YuNet face detector (https://github.com/opencv/opencv_zoo, MIT).
+YUNET = Model(
+    "face_detection_yunet_2023mar.onnx",
+    "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
+    "face_detection_yunet_2023mar.onnx",
+    "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    1,
+)
+# InsightFace's face recognition (ArcFace) and face swap models, as FaceFusion
+# publishes them. Non-commercial use only (InsightFace's license).
+ARCFACE = Model(
+    "arcface_w600k_r50.onnx",
+    "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/"
+    "arcface_w600k_r50.onnx",
+    "f1f79dc3b0b79a69f94799af1fffebff09fbd78fd96a275fd8f0cbbea23270d1",
+    166,
+)
+# Half precision: 2.4× faster on the GPU (26 ms instead of 64 on an RTX 500).
+# But on CUDA, some identities overflow it (all NaN): those need the full one.
+INSWAPPER = Model(
+    "inswapper_128_fp16.onnx",
+    "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/"
+    "inswapper_128_fp16.onnx",
+    "c4eccca86ad177586c85c28bf1a64a9d9ed237e283a15818d831f7facfd3f420",
+    265,
+)
+INSWAPPER_FULL = Model(
+    "inswapper_128.onnx",
+    "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/"
+    "inswapper_128.onnx",
+    "a290273ed497312095dac48cdef20feec9d5208298223dd01288ab202b54bea7",
+    530,
+)
+
+
+def ensure(models_dir: Path, model: Model) -> Path:
+    """The model's path, downloading (and checking) it if needed."""
+    path = models_dir / model.name
+    if path.exists():
+        return path
+    models_dir.mkdir(parents=True, exist_ok=True)
+    log.info("Downloading %s (%d MB)", model.url, model.megabytes)
+    fd, temporary = tempfile.mkstemp(dir=models_dir, suffix=".part")
+    digest = hashlib.sha256()
+    try:
+        with os.fdopen(fd, "wb") as f, urllib.request.urlopen(model.url, timeout=60) as response:
+            while chunk := response.read(1 << 20):
+                digest.update(chunk)
+                f.write(chunk)
+        if digest.hexdigest() != model.sha256:
+            raise EffectsUnavailable(f"The downloaded {model.name} is corrupted")
+        os.replace(temporary, path)
+    except OSError as e:
+        raise EffectsUnavailable(f"Can't download {model.name}: {e}") from e
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return path
+
+
+def session(path: Path, *, gpu: bool) -> Any:
+    """An ONNX Runtime session, on CUDA if asked and possible."""
+    try:
+        import onnxruntime as ort
+    except ImportError as e:
+        raise EffectsUnavailable("onnxruntime isn't installed (the gpu extra)") from e
+    providers = ["CPUExecutionProvider"]
+    if gpu and "CUDAExecutionProvider" in ort.get_available_providers():
+        # CUDA & cuDNN may come as Python wheels (nvidia-*): load them.
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
+        providers.insert(0, "CUDAExecutionProvider")
+    options = ort.SessionOptions()
+    options.log_severity_level = 3
+    return ort.InferenceSession(str(path), options, providers=providers)
+
+
+def device(session: Any) -> str:
+    return "cuda" if session.get_providers()[0] == "CUDAExecutionProvider" else "cpu"

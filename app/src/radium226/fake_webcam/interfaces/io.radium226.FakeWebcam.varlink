@@ -28,7 +28,9 @@ type Effects (
   # Flip left and right.
   mirror: ?bool,
   # A banner at the bottom, e.g. "Be right back".
-  text: ?string
+  text: ?string,
+  # A photo: your face is swapped with the face in it (e.g. a younger you).
+  face: ?string
 )
 
 # A real camera.
@@ -85,8 +87,11 @@ error FileNotFound (path: string)
 # There's no such camera.
 error CameraNotFound (path: string)
 
-# Background effects need the segmentation model, which isn't available.
+# An effect needs a model (or ONNX Runtime), which isn't available.
 error EffectsUnavailable (reason: string)
+
+# There's no face in the photo to swap with.
+error NoFaceInPhoto (path: string)
 
 # There's no camera recording to loop yet: show the camera to an app first.
 error NothingToLoop ()
