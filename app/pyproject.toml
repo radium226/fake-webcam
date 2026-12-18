@@ -7,7 +7,7 @@ authors = [
     { name = "radium226", email = "radium226@rouages.xyz" }
 ]
 license = "GPL-3.0-or-later"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = [
     "click>=8.1",
     "numpy>=2.2",
@@ -46,7 +46,12 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src"]

@@ -1,0 +1,66 @@
+# Control the fake webcam: what it shows, and which real camera it uses.
+interface io.radium226.FakeWebcam
+
+# What the fake webcam shows.
+type Source (
+  # camera: the real camera, freeze: the last frame, again and again,
+  # loop: the last seconds of camera, back and forth, video: a video file,
+  # image: a still image.
+  kind: (camera, freeze, loop, video, image),
+  # The file to show (video, image).
+  path: ?string,
+  # How many seconds of camera to loop (loop, default 5).
+  seconds: ?float,
+  # Play the video once, then go back to the camera (video).
+  once: ?bool
+)
+
+# A real camera.
+type Camera (
+  path: string,
+  name: string
+)
+
+type Status (
+  source: Source,
+  # Where the fake video goes: a v4l2loopback device, or "preview".
+  device: string,
+  width: int,
+  height: int,
+  fps: int,
+  # The real camera in use, if any.
+  camera: ?Camera,
+  # Whether the real camera is running right now.
+  cameraOpen: bool,
+  # How many apps are reading the fake webcam.
+  consumers: int,
+  # The last thing that went wrong, if any.
+  error: ?string
+)
+
+# The current status.
+method GetStatus() -> (status: Status)
+
+# The current status, then the new one on every change (call with "more").
+method Watch() -> (status: Status)
+
+# Change what the fake webcam shows.
+method Show(source: Source) -> ()
+
+# The real cameras we can use.
+method ListCameras() -> (cameras: []Camera)
+
+# Use another real camera.
+method SetCamera(path: string) -> ()
+
+# There's no such file.
+error FileNotFound (path: string)
+
+# There's no such camera.
+error CameraNotFound (path: string)
+
+# There's no camera recording to loop yet: show the camera to an app first.
+error NothingToLoop ()
+
+# Something unexpected went wrong.
+error InternalError (message: string)

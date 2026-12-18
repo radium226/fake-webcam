@@ -1,0 +1,171 @@
+"""ffmpeg processes that decode into, or encode from, raw BGR frames."""
+
+import logging
+import subprocess
+import threading
+from collections import deque
+from collections.abc import Callable
+
+import numpy as np
+
+from .frame import Frame, Size
+
+log = logging.getLogger(__name__)
+
+
+def scale_filter(size: Size) -> str:
+    """Fit into `size`, keeping the aspect ratio, padding with black."""
+    w, h = size
+    return (
+        f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    )
+
+
+def hwaccel_args(hwaccel: str) -> list[str]:
+    return [] if hwaccel in ("", "none") else ["-hwaccel", hwaccel]
+
+
+class FrameReader:
+    """Run ffmpeg with `input_args` and hand every decoded frame to `on_frame`.
+
+    `on_end(error)` is called once ffmpeg is done: error is None if it ended
+    normally (end of file), or the last line ffmpeg printed otherwise.
+    """
+
+    def __init__(
+        self,
+        input_args: list[str],
+        size: Size,
+        fps: int,
+        on_frame: Callable[[Frame], None],
+        on_end: Callable[[str | None], None] = lambda _: None,
+    ) -> None:
+        self._size = size
+        self._on_frame = on_frame
+        self._on_end = on_end
+        self._stopping = False
+        self._stderr: deque[str] = deque(maxlen=5)
+        self.frames = 0
+        command = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            *input_args,
+            "-an", "-vf", scale_filter(size), "-r", str(fps),
+            "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+        ]  # fmt: skip
+        log.debug("Starting %s", " ".join(command))
+        self._process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        threading.Thread(target=self._read_stderr, daemon=True).start()
+        self._thread = threading.Thread(target=self._read_frames, daemon=True)
+        self._thread.start()
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    def _read_stderr(self) -> None:
+        assert self._process.stderr is not None
+        for line in self._process.stderr:
+            text = line.decode(errors="replace").rstrip()
+            log.debug("ffmpeg[%d]: %s", self._process.pid, text)
+            self._stderr.append(text)
+
+    def _read_frames(self) -> None:
+        assert self._process.stdout is not None
+        w, h = self._size
+        frame_size = w * h * 3
+        stdout = self._process.stdout
+        while True:
+            data = stdout.read(frame_size)
+            if len(data) < frame_size:
+                break
+            self.frames += 1
+            self._on_frame(np.frombuffer(data, np.uint8).reshape(h, w, 3))
+        code = self._process.wait()
+        if self._stopping:
+            return
+        error = None if code == 0 else (self._stderr[-1] if self._stderr else f"exit code {code}")
+        self._on_end(error)
+
+    def stop(self) -> None:
+        self._stopping = True
+        if self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+        self._thread.join(timeout=2)
+
+
+class FrameWriter:
+    """A process taking raw BGR frames on stdin: ffmpeg to a v4l2 device, or ffplay."""
+
+    def __init__(self, command: list[str]) -> None:
+        log.debug("Starting %s", " ".join(command))
+        self._process = subprocess.Popen(command, stdin=subprocess.PIPE)
+
+    @staticmethod
+    def _raw_input(size: Size, fps: int) -> list[str]:
+        w, h = size
+        return [
+            "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{w}x{h}",
+            "-framerate", str(fps), "-i", "-",
+        ]  # fmt: skip
+
+    @classmethod
+    def v4l2(cls, device: str, size: Size, fps: int) -> FrameWriter:
+        return cls([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            *cls._raw_input(size, fps),
+            "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "v4l2", device,
+        ])  # fmt: skip
+
+    @classmethod
+    def preview(cls, size: Size, fps: int) -> FrameWriter:
+        return cls([
+            "ffplay", "-hide_banner", "-loglevel", "error",
+            "-window_title", "Fake Webcam (preview)", "-fflags", "nobuffer",
+            *cls._raw_input(size, fps),
+        ])  # fmt: skip
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    @property
+    def alive(self) -> bool:
+        return self._process.poll() is None
+
+    def write(self, frame: Frame) -> None:
+        assert self._process.stdin is not None
+        self._process.stdin.write(np.ascontiguousarray(frame).data)
+
+    def close(self) -> None:
+        if self._process.stdin:
+            try:
+                self._process.stdin.close()
+            except BrokenPipeError:
+                pass
+        try:
+            self._process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+
+
+class NullWriter:
+    """Throws frames away, counting them."""
+
+    pid = -1
+    alive = True
+
+    def __init__(self) -> None:
+        self.frames = 0
+
+    def write(self, frame: Frame) -> None:
+        self.frames += 1
+
+    def close(self) -> None:
+        pass
