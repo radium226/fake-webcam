@@ -1,0 +1,9 @@
+[Unit]
+Description=Fake Webcam daemon (Varlink socket)
+
+[Socket]
+ListenStream=%t/fake-webcam.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

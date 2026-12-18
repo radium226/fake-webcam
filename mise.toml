@@ -1,0 +1,66 @@
+[tools]
+python = "3.13"
+uv = "latest"
+
+[env]
+# Dev socket, so a dev daemon never clashes with the installed (systemd) one.
+FAKE_WEBCAM_SOCKET = "{{ env.XDG_RUNTIME_DIR }}/fake-webcam-dev.sock"
+
+# --- App ---------------------------------------------------------------------
+
+[tasks.sync]
+description = "Install the app's dependencies (add `-- --extra gpu` for CUDA)"
+dir = "app"
+run = "uv sync"
+
+[tasks.test]
+description = "Run the test suite"
+dir = "app"
+run = "uv run pytest"
+
+[tasks.lint]
+description = "Lint the code"
+dir = "app"
+run = ["uv run ruff check .", "uv run ruff format --check ."]
+
+[tasks.fmt]
+description = "Format the code"
+dir = "app"
+run = ["uv run ruff check --fix .", "uv run ruff format ."]
+
+[tasks.daemon]
+description = "Run the daemon in the foreground (dev socket)"
+dir = "app"
+run = "uv run fake-webcam daemon"
+
+[tasks.tray]
+description = "Run the tray app (dev socket)"
+dir = "app"
+run = "uv run fake-webcam tray"
+
+[tasks.cli]
+description = "Run the CLI, e.g. `mise run cli -- status`"
+dir = "app"
+run = "uv run fake-webcam"
+
+# --- System (dev) ------------------------------------------------------------
+
+[tasks."module:load"]
+description = "Load v4l2loopback by hand, with the same options as the Arch package"
+run = "sudo modprobe v4l2loopback devices=1 video_nr=10 card_label='Fake Webcam' exclusive_caps=1"
+
+[tasks."module:unload"]
+description = "Unload v4l2loopback"
+run = "sudo modprobe -r v4l2loopback"
+
+# --- Arch package ------------------------------------------------------------
+
+[tasks."arch:build"]
+description = "Build the Arch package from the local tree"
+dir = "arch"
+run = "makepkg -f --cleanbuild"
+
+[tasks."arch:install"]
+description = "Build and install the Arch package"
+dir = "arch"
+run = "makepkg -f -si --cleanbuild"

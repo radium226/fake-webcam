@@ -1,0 +1,52 @@
+[project]
+name = "radium226-fake-webcam"
+version = "0.1.0"
+description = "Fake webcam & fake microphone for video calls (v4l2loopback + PipeWire), driven by a Varlink daemon and a tray app"
+readme = "README.md"
+authors = [
+    { name = "radium226", email = "radium226@rouages.xyz" }
+]
+license = "GPL-3.0-or-later"
+requires-python = ">=3.13"
+dependencies = [
+    "click>=8.1",
+    "numpy>=2.2",
+    "opencv-python-headless>=4.11",
+    "pyside6>=6.8",
+]
+
+[project.optional-dependencies]
+# GPU frame processing (CuPy) and person segmentation (ONNX Runtime on CUDA).
+gpu = [
+    "cupy-cuda12x>=13.4",
+    "onnxruntime-gpu>=1.21",
+]
+
+[project.scripts]
+fake-webcam = "radium226.fake_webcam.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.26",
+    "ruff>=0.11",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.11,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# Namespace package: `radium226` has no __init__.py.
+module-name = "radium226.fake_webcam"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]

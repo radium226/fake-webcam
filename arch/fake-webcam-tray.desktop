@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Fake Webcam
+Comment=Control the fake webcam & fake microphone
+Exec=fake-webcam tray
+Icon=camera-web
+Categories=AudioVideo;Video;
+Terminal=false

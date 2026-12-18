@@ -1,0 +1,12 @@
+[Unit]
+Description=Fake Webcam daemon
+Requires=fake-webcam.socket
+After=fake-webcam.socket pipewire.service pipewire-pulse.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/fake-webcam daemon
+Restart=on-failure
+
+[Install]
+Also=fake-webcam.socket

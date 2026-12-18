@@ -1,0 +1,51 @@
+# Maintainer: radium226 <radium226@rouages.xyz>
+#
+# Built from the local tree (../app), not from a release tarball:
+#   mise run arch:install
+
+pkgname=fake-webcam
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Fake webcam & fake microphone for video calls (v4l2loopback + PipeWire)"
+arch=('any')
+url="https://git.sr.ht/~radium226/fake-webcam"
+license=('GPL-3.0-or-later')
+depends=(
+  'python'
+  'python-click'
+  'python-numpy'
+  'python-opencv'
+  'pyside6'
+  'ffmpeg'
+  'pipewire'
+  'pipewire-pulse'
+  'v4l2loopback-dkms'
+)
+optdepends=(
+  'python-cupy: GPU frame compositing (CUDA)'
+  'python-onnxruntime-cuda: GPU background segmentation'
+)
+makedepends=('uv' 'python-installer')
+backup=('etc/modprobe.d/fake-webcam.conf')
+source=(
+  'fake-webcam.modprobe.conf'
+  'fake-webcam.modules-load.conf'
+  'fake-webcam.service'
+  'fake-webcam.socket'
+  'fake-webcam-tray.desktop'
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+build() {
+  uv build --wheel --out-dir "${srcdir}/dist" "${startdir}/../app"
+}
+
+package() {
+  python -m installer --destdir="${pkgdir}" "${srcdir}"/dist/*.whl
+
+  install -Dm644 fake-webcam.modprobe.conf "${pkgdir}/etc/modprobe.d/fake-webcam.conf"
+  install -Dm644 fake-webcam.modules-load.conf "${pkgdir}/usr/lib/modules-load.d/fake-webcam.conf"
+  install -Dm644 fake-webcam.service "${pkgdir}/usr/lib/systemd/user/fake-webcam.service"
+  install -Dm644 fake-webcam.socket "${pkgdir}/usr/lib/systemd/user/fake-webcam.socket"
+  install -Dm644 fake-webcam-tray.desktop "${pkgdir}/usr/share/applications/fake-webcam-tray.desktop"
+}
