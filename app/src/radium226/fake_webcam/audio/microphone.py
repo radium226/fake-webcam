@@ -261,12 +261,21 @@ class FakeMicrophone:
 
     async def _open_loopback(self) -> None:
         assert self._microphone is not None
+        # If its source isn't there, a loopback captures from the default
+        # source instead: another microphone than the one chosen. Never.
+        chosen = {s.name: s.index for s in await pulse.sources()}.get(self._microphone.name)
+        if chosen is None:
+            self._error = f"Microphone {self._microphone.name} not found"
+            log.warning("%s", self._error)
+            return
         log.info("Forwarding microphone %s", self._microphone.name)
         try:
             self._loopback = await pulse.load_module(
                 "module-loopback",
                 f"source={self._microphone.name}",
                 f"sink={self.mix}",
+                # If the source isn't found, don't capture the default one.
+                "source_output_properties=node.dont-fallback=true",
                 "latency_msec=30",
                 "source_dont_move=true",
                 "sink_dont_move=true",
@@ -275,6 +284,14 @@ class FakeMicrophone:
         except pulse.PulseError as e:
             self._error = f"Can't forward microphone {self._microphone.name}: {e}"
             log.warning("%s", self._error)
+            return
+        captured = await self._loopback_source()
+        if captured != chosen:
+            await self._close_loopback()
+            self._error = (
+                f"Microphone {self._microphone.name} went away: not forwarding another one"
+            )
+            log.warning("%s (the loopback captured from source %s)", self._error, captured)
             return
         self._error = None
         if self._volume != 1.0:
@@ -285,6 +302,15 @@ class FakeMicrophone:
                     break
                 await asyncio.sleep(0.05)
             await self._apply_volume()
+
+    async def _loopback_source(self) -> int | None:
+        """The index of the source the loopback really captures from."""
+        for _ in range(40):  # Its stream shows up asynchronously.
+            for output in await pulse.source_outputs():
+                if output.get("owner_module") == self._loopback:
+                    return output.get("source")
+            await asyncio.sleep(0.025)
+        return None
 
     async def _close_loopback(self) -> None:
         if self._loopback is None:

@@ -6,16 +6,20 @@ actual microphone.
 """
 
 import asyncio
+import contextlib
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from radium226.fake_webcam.client import FakeWebcamClient
@@ -39,13 +43,27 @@ def pactl(*args: str) -> str:
     return subprocess.run(["pactl", *args], check=True, capture_output=True, text=True).stdout
 
 
+def null_sink(name: str) -> str:
+    """A sink of ours, once PipeWire really has it (load-module returns before).
+
+    Else, what plays into it fails, and what records its monitor records the
+    default source instead: the actual microphone.
+    """
+    module = pactl(
+        "load-module", "module-null-sink", f"sink_name={name}", "sink_properties=node.hidden=true"
+    ).strip()
+    deadline = time.monotonic() + 5
+    while f"{name}.monitor" not in pactl("list", "short", "sources").split():
+        assert time.monotonic() < deadline, f"No sink {name}"
+        time.sleep(0.05)
+    return module
+
+
 @pytest.fixture
 def ears() -> Iterator[str]:
     """A sink standing for your headphones: never play into the real ones."""
     sink = f"{NAME}-ears"
-    module = pactl(
-        "load-module", "module-null-sink", f"sink_name={sink}", "sink_properties=node.hidden=true"
-    ).strip()
+    module = null_sink(sink)
     yield sink
     pactl("unload-module", module)
 
@@ -54,9 +72,7 @@ def ears() -> Iterator[str]:
 def real_microphone() -> Iterator[str]:
     """A sink standing for the room: its monitor is our "real" microphone."""
     sink = f"{NAME}-room"
-    module = pactl(
-        "load-module", "module-null-sink", f"sink_name={sink}", "sink_properties=node.hidden=true"
-    ).strip()
+    module = null_sink(sink)
     yield sink
     pactl("unload-module", module)
 
@@ -123,26 +139,78 @@ async def client(daemon: Path) -> AsyncIterator[FakeWebcamClient]:
         yield client
 
 
+# PipeWire streams that never fall back to the default device (the actual
+# microphone, the actual headphones) when theirs isn't found (yet).
+NO_FALLBACK = "{ node.dont-fallback = true node.dont-reconnect = true }"
+RATE = 16000
+SKIP = 0.25  # Seconds
+
+
+def _target(source: str) -> list[str]:
+    if source.endswith(".monitor"):  # A sink's monitor: capture the sink.
+        sink = source.removesuffix(".monitor")
+        return [f"--target={sink}", "-P", NO_FALLBACK.replace("}", "stream.capture.sink = true }")]
+    return [f"--target={source}", "-P", NO_FALLBACK]
+
+
 async def record(seconds: float = 1.5, source: str = f"{NAME}-mic") -> float:
-    """Record from the fake microphone (or `source`): its mean volume, in dB."""
+    """Record from the fake microphone (or `source`): its mean volume, in dB.
+
+    Never from another source: if it's not there, the recording is empty. An
+    empty recording (connected too late) is tried again, a few times.
+    """
+    for attempt in range(3):
+        try:
+            return await _record(seconds, source)
+        except _Empty:
+            if attempt == 2:
+                raise
+    raise AssertionError("unreachable")
+
+
+class _Empty(AssertionError):
+    pass
+
+
+async def _record(seconds: float, source: str) -> float:
+    deadline = time.monotonic() + 10
+    while source not in pactl("list", "short", "sources").split():
+        assert time.monotonic() < deadline, f"No source {source}"
+        await asyncio.sleep(0.1)
     process = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-hide_banner", "-f", "pulse", "-i", source, "-t", str(seconds),
-        "-af", "volumedetect", "-f", "null", "-",
-        stderr=asyncio.subprocess.PIPE,
+        "pw-record", *_target(source), "--rate", str(RATE), "--channels", "1",
+        "--format", "s16", "--raw", "-",
+        stdout=asyncio.subprocess.PIPE,
     )  # fmt: skip
-    _, stderr = await process.communicate()
-    match = re.search(r"mean_volume: (-?[\d.]+|-inf) dB", stderr.decode())
-    assert match, stderr.decode()
-    return float(match.group(1))
+    assert process.stdout is not None
+    chunks: list[bytes] = []
+
+    async def read() -> None:
+        assert process.stdout is not None
+        while chunk := await process.stdout.read(4096):
+            chunks.append(chunk)
+
+    reading = asyncio.create_task(read())
+    await asyncio.sleep(seconds)
+    process.terminate()
+    await process.wait()
+    await reading
+    samples = np.frombuffer(b"".join(chunks), np.int16).astype(np.float32) / 32768
+    # A recording starts with a buffer of stale data (a click): skip it.
+    samples = samples[int(SKIP * RATE) :]
+    # pw-record takes about half a second to start.
+    if len(samples) < 0.1 * seconds * RATE:
+        raise _Empty(f"Recorded nothing from {source}")
+    rms = float(np.sqrt(np.mean(samples**2)))
+    return 20 * math.log10(rms) if rms > 0 else -math.inf
 
 
 async def speak(room: str, seconds: float) -> asyncio.subprocess.Process:
     """Make noise in the room (heard by the "real" microphone)."""
+    voice = tone(Path(tempfile.mkdtemp(prefix="fwtest-")) / "voice.wav", 440, seconds)
     return await asyncio.create_subprocess_exec(
-        "ffmpeg", "-loglevel", "error", "-re", "-f", "lavfi",
-        "-i", f"sine=frequency=440:duration={seconds}",
-        "-f", "pulse", "-device", room, "voice",
-    )  # fmt: skip
+        "pw-play", f"--target={room}", "-P", NO_FALLBACK, str(voice)
+    )
 
 
 async def test_status(client: FakeWebcamClient, real_microphone: str) -> None:
@@ -189,7 +257,8 @@ async def test_forwards_the_real_microphone(client: FakeWebcamClient, real_micro
         await client.microphone.set_muted(True)
         assert await record(1.5) < SILENCE
     finally:
-        voice.terminate()
+        with contextlib.suppress(ProcessLookupError):
+            voice.terminate()
         await voice.wait()
 
 
@@ -208,7 +277,7 @@ def video(tmp_path: Path) -> Path:
 
 async def test_video_sound_goes_to_the_microphone(client: FakeWebcamClient, video: Path) -> None:
     await client.show(Source(SourceKind.VIDEO, path=str(video)))
-    assert await record() > SILENCE
+    assert await record(3) > SILENCE  # The video's sound takes a second to start.
     await client.show(Source(SourceKind.VIDEO, path=str(video), audio=False))
     await asyncio.sleep(0.5)
     assert await record() < SILENCE
@@ -227,7 +296,8 @@ async def test_replace_closes_the_real_microphone(
         assert not status.microphone_open
         await recording
     finally:
-        voice.terminate()
+        with contextlib.suppress(ProcessLookupError):
+            voice.terminate()
         await voice.wait()
 
 
@@ -273,7 +343,8 @@ async def test_you_dont_hear_yourself(
         assert await record(1, source=f"{ears}.monitor") < SILENCE
         assert await recording > SILENCE
     finally:
-        voice.terminate()
+        with contextlib.suppress(ProcessLookupError):
+            voice.terminate()
         await voice.wait()
 
 
@@ -285,3 +356,29 @@ def test_level_meters_are_not_consumers() -> None:
     meet = {"properties": {"application.name": "Firefox", "media.name": "AudioStream"}}
     assert is_level_meter(pavucontrol) and is_level_meter(peaks)
     assert not is_level_meter(meet) and not is_level_meter({})
+
+
+async def test_never_forwards_another_microphone(home: Path) -> None:
+    """The chosen microphone went away (unplugged): PipeWire would fall back
+    to the default one (the actual microphone). Nothing is forwarded instead."""
+    desk = f"{NAME}-desk"
+    module = null_sink(desk)
+    config = home / "config.toml"
+    config.write_text(
+        re.sub(r'microphone = ".*"', f'microphone = "{desk}.monitor"', config.read_text())
+    )
+    try:
+        with running_daemon(home) as socket:
+            async with await FakeWebcamClient.connect(socket) as client:
+                await client.microphone.status()  # Started.
+                pactl("unload-module", module)
+                module = None
+                recording = asyncio.create_task(record(2))  # Someone listens.
+                await asyncio.sleep(1.5)
+                status = await client.microphone.status()
+                assert not status.microphone_open
+                assert status.error is not None
+                assert await recording < SILENCE
+    finally:
+        if module is not None:
+            pactl("unload-module", module)
