@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from radium226.fake_webcam.daemon import INTERFACE, interface_description
+from radium226.fake_webcam.daemon import MICROPHONE, WEBCAM, interface_description
 from radium226.fake_webcam.systemd import bind_socket
 from radium226.fake_webcam.varlink import (
     Client,
@@ -111,10 +111,11 @@ async def test_varlinkctl(socket_path: Path) -> None:
 
 
 @pytest.mark.skipif(shutil.which("varlinkctl") is None, reason="needs systemd's varlinkctl")
-def test_our_idl_is_valid(tmp_path: Path) -> None:
-    """varlinkctl parses (and validates) our interface definition."""
-    idl = tmp_path / f"{INTERFACE}.varlink"
-    idl.write_text(interface_description(INTERFACE))
+@pytest.mark.parametrize("interface", [WEBCAM, MICROPHONE])
+def test_our_idl_is_valid(tmp_path: Path, interface: str) -> None:
+    """varlinkctl parses (and validates) our interface definitions."""
+    idl = tmp_path / f"{interface}.varlink"
+    idl.write_text(interface_description(interface))
     result = subprocess.run(
         ["varlinkctl", "validate-idl", str(idl)], capture_output=True, text=True
     )

@@ -7,6 +7,7 @@ everything (socket, config, data) under that one folder instead: that's what
 
 import os
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Self
@@ -55,19 +56,49 @@ class Config:
     hwaccel: str = "none"
     # How much of the camera we keep around for `show loop`.
     loop_max_seconds: float = 30.0
-    # Seconds without any app reading the fake webcam before we release the camera.
+    # Seconds without any app reading the fake webcam (or the fake microphone)
+    # before we release the real camera (or microphone).
     release_after: float = 3.0
 
+    # The fake microphone (needs PipeWire).
+    audio: bool = True
+    # Prefix of the PipeWire devices we create: {audio_name}-mic, {audio_name}-mix.
+    audio_name: str = "fake-webcam"
+    # The real microphone (a PipeWire source name); empty means the default one.
+    microphone: str = ""
+    # Soundboard: the audio files of this folder; empty means <data>/sounds.
+    sounds_dir: str = ""
+    # Volume of the soundboard (1.0 = unchanged).
+    sound_volume: float = 1.0
+
     @classmethod
-    def load(cls, path: Path) -> Self:
+    def load(cls, path: Path, env: Mapping[str, str] = os.environ) -> Self:
+        """Defaults, then `path` (TOML), then FAKE_WEBCAM_<SETTING> variables."""
         values: dict[str, Any] = {}
         if path.exists():
             with path.open("rb") as f:
                 values = tomllib.load(f)
-        known = {f.name for f in fields(cls)}
-        if unknown := set(values) - known:
+        types = {f.name: f.type for f in fields(cls)}
+        if unknown := set(values) - set(types):
             raise ValueError(f"Unknown settings in {path}: {', '.join(sorted(unknown))}")
+        for name, kind in types.items():
+            if (raw := env.get(f"FAKE_WEBCAM_{name.upper()}")) is not None:
+                values[name] = _parse(raw, kind)
         return cls(**values)
 
     def override(self, **values: Any) -> Self:
         return replace(self, **{k: v for k, v in values.items() if v is not None})
+
+
+def _parse(raw: str, kind: Any) -> Any:
+    if kind in (bool, "bool"):
+        if raw.lower() in ("1", "true", "yes", "on"):
+            return True
+        if raw.lower() in ("0", "false", "no", "off"):
+            return False
+        raise ValueError(f"Not a boolean: {raw}")
+    if kind in (int, "int"):
+        return int(raw)
+    if kind in (float, "float"):
+        return float(raw)
+    return raw

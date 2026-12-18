@@ -20,7 +20,9 @@ from radium226.fake_webcam.varlink import VarlinkError
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     # A camera that doesn't exist: tests must never turn on a real one.
-    (tmp_path / "config.toml").write_text('device = "null"\ncamera = "/nonexistent"\n')
+    (tmp_path / "config.toml").write_text(
+        'device = "null"\ncamera = "/nonexistent"\naudio = false\n'
+    )
     return tmp_path
 
 

@@ -56,6 +56,8 @@ class Pipeline:
         self._last_read_seen = float("-inf")
         self._last_frame: Frame | None = None
         self._error: str | None = None
+        # Where video files play their sound: the fake microphone's mix, if any.
+        self.audio_sink: str | None = None
 
     # --- Control (any thread) ------------------------------------------------
 
@@ -127,6 +129,7 @@ class Pipeline:
                     size=self._size,
                     fps=self._config.fps,
                     hwaccel=self._config.hwaccel,
+                    audio_sink=self.audio_sink if spec.audio else None,
                 )
 
     # --- The loop (pipeline thread) -----------------------------------------

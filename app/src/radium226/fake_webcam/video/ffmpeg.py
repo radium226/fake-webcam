@@ -22,6 +22,20 @@ def scale_filter(size: Size) -> str:
     )
 
 
+def has_audio(path: str) -> bool:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+         "-of", "csv=p=0", path],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    return bool(result.stdout.strip())
+
+
+def pulse_output(sink: str, stream_name: str) -> list[str]:
+    """An extra ffmpeg output sending the input's audio to a PipeWire/Pulse sink."""
+    return ["-map", "0:a:0", "-f", "pulse", "-device", sink, stream_name]
+
+
 def hwaccel_args(hwaccel: str) -> list[str]:
     return [] if hwaccel in ("", "none") else ["-hwaccel", hwaccel]
 
@@ -40,6 +54,7 @@ class FrameReader:
         fps: int,
         on_frame: Callable[[Frame], None],
         on_end: Callable[[str | None], None] = lambda _: None,
+        extra_outputs: list[str] | None = None,
     ) -> None:
         self._size = size
         self._on_frame = on_frame
@@ -50,8 +65,9 @@ class FrameReader:
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
             *input_args,
-            "-an", "-vf", scale_filter(size), "-r", str(fps),
+            "-map", "0:v:0", "-vf", scale_filter(size), "-r", str(fps),
             "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+            *(extra_outputs or []),
         ]  # fmt: skip
         log.debug("Starting %s", " ".join(command))
         self._process = subprocess.Popen(

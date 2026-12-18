@@ -1,13 +1,16 @@
-"""The daemon: the video pipeline behind the io.radium226.FakeWebcam Varlink interface."""
+"""The daemon: the video pipeline and the fake microphone, behind two Varlink interfaces."""
 
 import asyncio
 import logging
 import signal
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from importlib.resources import files
+from pathlib import Path
 from typing import Any
 
 from . import __version__, systemd
+from .audio import pulse
+from .audio.microphone import FakeMicrophone
 from .config import Config, Paths
 from .model import Source
 from .varlink import Interface, InvalidParameter, Server, ServiceInfo, VarlinkError
@@ -15,32 +18,54 @@ from .video.pipeline import NothingToLoopError, Pipeline
 
 log = logging.getLogger(__name__)
 
-INTERFACE = "io.radium226.FakeWebcam"
+WEBCAM = "io.radium226.FakeWebcam"
+MICROPHONE = "io.radium226.FakeMicrophone"
 
 
 def interface_description(name: str) -> str:
     return files(__package__).joinpath("interfaces", f"{name}.varlink").read_text()
 
 
-class FakeWebcamService:
-    def __init__(self, pipeline: Pipeline, loop: asyncio.AbstractEventLoop) -> None:
-        self._pipeline = pipeline
+class Notifier:
+    """Lets Watch() calls wait for changes, which can come from any thread."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
-        self._watchers: set[asyncio.Queue[None]] = set()
+        self._queues: set[asyncio.Queue[None]] = set()
 
     def changed(self) -> None:
-        """Called from any thread when the status may have changed."""
         self._loop.call_soon_threadsafe(self._notify)
 
     def _notify(self) -> None:
-        for queue in self._watchers:
+        for queue in self._queues:
             if queue.empty():
                 queue.put_nowait(None)
 
+    async def watch(self, status: Callable[[], dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+        """`status()` now, then again each time it changes."""
+        queue: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
+        self._queues.add(queue)
+        try:
+            last = None
+            while True:
+                current = status()
+                if current != last:
+                    yield {"status": current}
+                    last = current
+                await queue.get()
+        finally:
+            self._queues.discard(queue)
+
+
+class FakeWebcamService:
+    def __init__(self, pipeline: Pipeline, notifier: Notifier) -> None:
+        self._pipeline = pipeline
+        self._notifier = notifier
+
     def interface(self) -> Interface:
         return Interface(
-            INTERFACE,
-            interface_description(INTERFACE),
+            WEBCAM,
+            interface_description(WEBCAM),
             {
                 "GetStatus": self.get_status,
                 "Watch": self.watch,
@@ -54,18 +79,8 @@ class FakeWebcamService:
         return {"status": self._pipeline.status().to_json()}
 
     async def watch(self, _: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-        queue: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
-        self._watchers.add(queue)
-        try:
-            last = None
-            while True:
-                status = self._pipeline.status().to_json()
-                if status != last:
-                    yield {"status": status}
-                    last = status
-                await queue.get()
-        finally:
-            self._watchers.discard(queue)
+        async for reply in self._notifier.watch(lambda: self._pipeline.status().to_json()):
+            yield reply
 
     async def show(self, parameters: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -76,9 +91,9 @@ class FakeWebcamService:
             # Starting a source can spawn ffmpeg or read a file: not on the loop.
             await asyncio.to_thread(self._pipeline.show, source)
         except FileNotFoundError as e:
-            raise VarlinkError(f"{INTERFACE}.FileNotFound", {"path": source.path}) from e
+            raise VarlinkError(f"{WEBCAM}.FileNotFound", {"path": source.path}) from e
         except NothingToLoopError as e:
-            raise VarlinkError(f"{INTERFACE}.NothingToLoop") from e
+            raise VarlinkError(f"{WEBCAM}.NothingToLoop") from e
         except ValueError as e:  # e.g. an unreadable image
             raise InvalidParameter("source") from e
         return {}
@@ -94,15 +109,144 @@ class FakeWebcamService:
         try:
             await asyncio.to_thread(self._pipeline.set_camera, path)
         except LookupError as e:
-            raise VarlinkError(f"{INTERFACE}.CameraNotFound", {"path": path}) from e
+            raise VarlinkError(f"{WEBCAM}.CameraNotFound", {"path": path}) from e
         return {}
+
+
+class FakeMicrophoneService:
+    def __init__(
+        self,
+        microphone: FakeMicrophone | None,
+        unavailable: str,
+        notifier: Notifier,
+        sound_volume: float,
+    ) -> None:
+        self._microphone = microphone
+        self._unavailable = unavailable
+        self._notifier = notifier
+        self._sound_volume = sound_volume
+
+    def interface(self) -> Interface:
+        return Interface(
+            MICROPHONE,
+            interface_description(MICROPHONE),
+            {
+                "GetStatus": self.get_status,
+                "Watch": self.watch,
+                "ListMicrophones": self.list_microphones,
+                "SetMicrophone": self.set_microphone,
+                "SetMuted": self.set_muted,
+                "SetVolume": self.set_volume,
+                "Play": self.play,
+                "Stop": self.stop,
+                "ListSounds": self.list_sounds,
+                "PlaySound": self.play_sound,
+            },
+        )
+
+    @property
+    def _mic(self) -> FakeMicrophone:
+        if self._microphone is None:
+            raise VarlinkError(f"{MICROPHONE}.Unavailable", {"reason": self._unavailable})
+        return self._microphone
+
+    async def get_status(self, _: dict[str, Any]) -> dict[str, Any]:
+        return {"status": self._mic.status().to_json()}
+
+    async def watch(self, _: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        mic = self._mic
+        async for reply in self._notifier.watch(lambda: mic.status().to_json()):
+            yield reply
+
+    async def list_microphones(self, _: dict[str, Any]) -> dict[str, Any]:
+        return {"microphones": [m.to_json() for m in await self._mic.microphones()]}
+
+    async def set_microphone(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        name = _get(parameters, "name", str)
+        try:
+            await self._mic.set_microphone(name)
+        except LookupError as e:
+            raise VarlinkError(f"{MICROPHONE}.MicrophoneNotFound", {"name": name}) from e
+        return {}
+
+    async def set_muted(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        await self._mic.set_muted(_get(parameters, "muted", bool))
+        return {}
+
+    async def set_volume(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        await self._mic.set_volume(float(_get(parameters, "volume", (int, float))))
+        return {}
+
+    async def play(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        path = _get(parameters, "path", str)
+        try:
+            playback_id = await self._mic.play(
+                Path(path).expanduser(),
+                volume=float(v) if (v := parameters.get("volume")) is not None else 1.0,
+                loop=bool(parameters.get("loop")),
+                replace=bool(parameters.get("replace")),
+            )
+        except FileNotFoundError as e:
+            raise VarlinkError(f"{MICROPHONE}.FileNotFound", {"path": path}) from e
+        return {"id": playback_id}
+
+    async def stop(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        playback_id = parameters.get("id")
+        try:
+            await self._mic.stop_playback(playback_id)
+        except LookupError as e:
+            raise VarlinkError(f"{MICROPHONE}.PlaybackNotFound", {"id": playback_id}) from e
+        return {}
+
+    async def list_sounds(self, _: dict[str, Any]) -> dict[str, Any]:
+        return {"sounds": [s.to_json() for s in self._mic.sounds()]}
+
+    async def play_sound(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        name = _get(parameters, "name", str)
+        try:
+            return {"id": await self._mic.play_sound(name, self._sound_volume)}
+        except LookupError as e:
+            raise VarlinkError(f"{MICROPHONE}.SoundNotFound", {"name": name}) from e
+
+
+def _get(parameters: dict[str, Any], name: str, kind: type | tuple[type, ...]) -> Any:
+    value = parameters.get(name)
+    if not isinstance(value, kind):
+        raise InvalidParameter(name)
+    return value
+
+
+async def _start_microphone(
+    config: Config, paths: Paths, notifier: Notifier
+) -> tuple[FakeMicrophone | None, str]:
+    if not config.audio:
+        return None, "Disabled in the configuration (audio = false)"
+    microphone = FakeMicrophone(
+        name=config.audio_name,
+        microphone=config.microphone,
+        sounds_dir=Path(config.sounds_dir).expanduser()
+        if config.sounds_dir
+        else paths.data_dir / "sounds",
+        release_after=config.release_after,
+        on_change=notifier.changed,
+    )
+    try:
+        await microphone.start()
+    except (pulse.PulseError, OSError, LookupError) as e:
+        log.warning("No fake microphone: %s", e)
+        await microphone.stop()
+        return None, str(e)
+    return microphone, ""
 
 
 async def run(config: Config, paths: Paths) -> None:
     loop = asyncio.get_running_loop()
-    service: FakeWebcamService | None = None
-    pipeline = Pipeline(config, on_change=lambda: service.changed() if service else None)
-    service = FakeWebcamService(pipeline, loop)
+    notifier = Notifier(loop)
+    pipeline = Pipeline(config, on_change=notifier.changed)
+    microphone, unavailable = await _start_microphone(config, paths, notifier)
+    if microphone is not None:
+        pipeline.audio_sink = microphone.mix
+
     server = Server(
         ServiceInfo(
             vendor="radium226",
@@ -110,7 +254,12 @@ async def run(config: Config, paths: Paths) -> None:
             version=__version__,
             url="https://git.sr.ht/~radium226/fake-webcam",
         ),
-        [service.interface()],
+        [
+            FakeWebcamService(pipeline, notifier).interface(),
+            FakeMicrophoneService(
+                microphone, unavailable, notifier, config.sound_volume
+            ).interface(),
+        ],
     )
 
     sock = systemd.listen_socket()
@@ -133,3 +282,5 @@ async def run(config: Config, paths: Paths) -> None:
     systemd.notify("STOPPING=1")
     serving.cancel()
     await asyncio.to_thread(pipeline.stop)
+    if microphone is not None:
+        await microphone.stop()

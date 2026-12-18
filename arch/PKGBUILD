@@ -19,6 +19,7 @@ depends=(
   'ffmpeg'
   'pipewire'
   'pipewire-pulse'
+  'libpulse'
   'v4l2loopback-dkms'
 )
 optdepends=(

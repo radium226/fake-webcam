@@ -12,7 +12,9 @@ type Source (
   # How many seconds of camera to loop (loop, default 5).
   seconds: ?float,
   # Play the video once, then go back to the camera (video).
-  once: ?bool
+  once: ?bool,
+  # Play the video's sound into the fake microphone (video, default true).
+  audio: ?bool
 )
 
 # A real camera.

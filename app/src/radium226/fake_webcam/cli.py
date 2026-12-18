@@ -8,7 +8,7 @@ import click
 from . import __version__
 from .client import FakeWebcamClient
 from .config import Config, Paths
-from .model import Source, SourceKind, Status
+from .model import MicrophoneStatus, Source, SourceKind, Status
 from .varlink import VarlinkError
 
 
@@ -83,17 +83,76 @@ def daemon(device: str | None, camera: str | None, hwaccel: str | None) -> None:
     asyncio.run(daemon_module.run(config, paths))
 
 
+def _format_microphone(status: MicrophoneStatus | str) -> str:
+    if isinstance(status, str):
+        return f"Microphone: unavailable ({status})"
+    real = status.microphone.description if status.microphone else "none"
+    state = "on" if status.microphone_open else "off"
+    if status.muted:
+        state += ", muted"
+    if status.volume != 1.0:
+        state += f", volume {status.volume:g}"
+    lines = [
+        f"Microphone: {status.source}",
+        f"Real one:   {real} ({state})",
+        f"Listeners:  {status.consumers}",
+    ]
+    for p in status.playing:
+        flags = ", ".join(f for f, on in (("loop", p.loop), ("replace", p.replace)) if on)
+        lines.append(f"Playing:    #{p.id} {p.path}" + (f" ({flags})" if flags else ""))
+    if status.error:
+        lines.append(f"Error:      {status.error}")
+    return "\n".join(lines)
+
+
+async def _microphone_status(client: FakeWebcamClient) -> MicrophoneStatus | str:
+    try:
+        return await client.microphone.status()
+    except VarlinkError as e:
+        if e.error.endswith(".Unavailable"):
+            return str(e.parameters.get("reason", "unavailable"))
+        raise
+
+
 @main.command()
 @click.option("-w", "--watch", is_flag=True, help="Keep printing the status as it changes.")
 def status(watch: bool) -> None:
-    """Show what the fake webcam is doing."""
+    """Show what the fake webcam and the fake microphone are doing."""
 
     async def action(client: FakeWebcamClient) -> None:
+        webcam, microphone = await client.status(), await _microphone_status(client)
+        click.echo(_format(webcam) + "\n\n" + _format_microphone(microphone))
         if not watch:
-            click.echo(_format(await client.status()))
             return
-        async for s in client.watch():
-            click.echo(_format(s) + "\n")
+
+        # A Watch() takes its connection: one per interface.
+        changes: asyncio.Queue[Status | MicrophoneStatus] = asyncio.Queue()
+
+        async def follow_webcam() -> None:
+            async with await FakeWebcamClient.connect(_paths().socket) as c:
+                async for s in c.watch():
+                    await changes.put(s)
+
+        async def follow_microphone() -> None:
+            async with await FakeWebcamClient.connect(_paths().socket) as c:
+                async for s in c.microphone.watch():
+                    await changes.put(s)
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(follow_webcam())
+            if not isinstance(microphone, str):
+                tasks.create_task(follow_microphone())
+            while True:
+                change = await changes.get()
+                if isinstance(change, Status):
+                    if change == webcam:
+                        continue
+                    webcam = change
+                else:
+                    if change == microphone:
+                        continue
+                    microphone = change
+                click.echo("\n" + _format(webcam) + "\n\n" + _format_microphone(microphone))
 
     run_client(action)
 
@@ -125,9 +184,10 @@ def show_loop(seconds: float) -> None:
 @show.command("video")
 @click.argument("path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--once", is_flag=True, help="Play once, then go back to the camera.")
-def show_video(path: Path, once: bool) -> None:
-    """A video file (looped)."""
-    _show(Source(SourceKind.VIDEO, path=str(path.absolute()), once=once))
+@click.option("--mute", is_flag=True, help="Don't play its sound into the fake microphone.")
+def show_video(path: Path, once: bool, mute: bool) -> None:
+    """A video file (looped), its sound going into the fake microphone."""
+    _show(Source(SourceKind.VIDEO, path=str(path.absolute()), once=once, audio=not mute))
 
 
 @show.command("image")
@@ -159,5 +219,103 @@ def camera(path: str | None, local: bool) -> None:
         for c in await client.cameras():
             mark = "*" if current and c.path == current.path else " "
             click.echo(f"{mark} {c.path}\t{c.name}")
+
+    run_client(action)
+
+
+# --- Fake microphone -----------------------------------------------------------
+
+
+@main.group()
+def mic() -> None:
+    """The real microphone behind the fake one."""
+
+
+@mic.command("list")
+def mic_list() -> None:
+    """List the real microphones."""
+
+    async def action(client: FakeWebcamClient) -> None:
+        status = await client.microphone.status()
+        current = status.microphone.name if status.microphone else None
+        for m in await client.microphone.microphones():
+            click.echo(f"{'*' if m.name == current else ' '} {m.name}\t{m.description}")
+
+    run_client(action)
+
+
+@mic.command("use")
+@click.argument("name")
+def mic_use(name: str) -> None:
+    """Use the real microphone NAME (see `mic list`)."""
+    run_client(lambda client: client.microphone.set_microphone(name))
+
+
+@mic.command("mute")
+def mic_mute() -> None:
+    """Mute the real microphone (sounds still play)."""
+    run_client(lambda client: client.microphone.set_muted(True))
+
+
+@mic.command("unmute")
+def mic_unmute() -> None:
+    """Unmute the real microphone."""
+    run_client(lambda client: client.microphone.set_muted(False))
+
+
+@mic.command("volume")
+@click.argument("volume", type=click.FloatRange(min=0))
+def mic_volume(volume: float) -> None:
+    """Set the real microphone's VOLUME (1.0 = unchanged)."""
+    run_client(lambda client: client.microphone.set_volume(volume))
+
+
+@main.command()
+@click.argument("path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--volume", type=click.FloatRange(min=0), default=1.0, show_default=True)
+@click.option("--loop", is_flag=True, help="Play again and again, until stopped.")
+@click.option("--replace", is_flag=True, help="Mute the real microphone while playing.")
+def play(path: Path, volume: float, loop: bool, replace: bool) -> None:
+    """Play an audio file into the fake microphone."""
+
+    async def action(client: FakeWebcamClient) -> None:
+        playback_id = await client.microphone.play(
+            str(path.absolute()), volume=volume, loop=loop, replace=replace
+        )
+        click.echo(playback_id)
+
+    run_client(action)
+
+
+@main.command()
+@click.argument("playback_id", type=int, required=False)
+def stop(playback_id: int | None) -> None:
+    """Stop playing PLAYBACK_ID into the fake microphone (everything by default)."""
+    run_client(lambda client: client.microphone.stop(playback_id))
+
+
+@main.group()
+def sound() -> None:
+    """The soundboard: the audio files of the sounds folder."""
+
+
+@sound.command("list")
+def sound_list() -> None:
+    """List the sounds."""
+
+    async def action(client: FakeWebcamClient) -> None:
+        for s in await client.microphone.sounds():
+            click.echo(f"{s.name}\t{s.path}")
+
+    run_client(action)
+
+
+@sound.command("play")
+@click.argument("name")
+def sound_play(name: str) -> None:
+    """Play the sound NAME into the fake microphone."""
+
+    async def action(client: FakeWebcamClient) -> None:
+        click.echo(await client.microphone.play_sound(name))
 
     run_client(action)

@@ -42,6 +42,7 @@ module-name = "radium226.fake_webcam"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -50,6 +51,8 @@ target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
+# Path.is_file() & co. in async code: microseconds on a local disk.
+ignore = ["ASYNC240"]
 
 [tool.pyright]
 venvPath = "."

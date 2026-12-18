@@ -22,6 +22,8 @@ class Source:
     path: str | None = None
     seconds: float | None = None
     once: bool = False
+    # Play the video's sound into the fake microphone.
+    audio: bool = True
 
     def __post_init__(self) -> None:
         if self.kind in (SourceKind.VIDEO, SourceKind.IMAGE) and not self.path:
@@ -37,6 +39,8 @@ class Source:
             data["seconds"] = self.seconds
         if self.once:
             data["once"] = True
+        if not self.audio:
+            data["audio"] = False
         return data
 
     @classmethod
@@ -47,6 +51,7 @@ class Source:
             path=data.get("path"),
             seconds=float(seconds) if seconds is not None else None,
             once=bool(data.get("once", False)),
+            audio=bool(data.get("audio", True)),
         )
 
 
@@ -103,5 +108,106 @@ class Status:
             camera=Camera.from_json(camera) if camera else None,
             camera_open=data["cameraOpen"],
             consumers=data["consumers"],
+            error=data.get("error"),
+        )
+
+
+# --- Fake microphone (io.radium226.FakeMicrophone) ----------------------------
+
+
+@dataclass(frozen=True)
+class Microphone:
+    name: str
+    description: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {"name": self.name, "description": self.description}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Self:
+        return cls(name=data["name"], description=data["description"])
+
+
+@dataclass(frozen=True)
+class Playback:
+    id: int
+    path: str
+    volume: float
+    loop: bool
+    # The real microphone is muted while this plays.
+    replace: bool
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "path": self.path,
+            "volume": self.volume,
+            "loop": self.loop,
+            "replace": self.replace,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Self:
+        return cls(
+            id=data["id"],
+            path=data["path"],
+            volume=data["volume"],
+            loop=data["loop"],
+            replace=data["replace"],
+        )
+
+
+@dataclass(frozen=True)
+class Sound:
+    name: str
+    path: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {"name": self.name, "path": self.path}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Self:
+        return cls(name=data["name"], path=data["path"])
+
+
+@dataclass(frozen=True)
+class MicrophoneStatus:
+    # The PipeWire source that apps use as their microphone.
+    source: str
+    microphone: Microphone | None
+    # Whether the real microphone is being forwarded right now.
+    microphone_open: bool
+    muted: bool
+    volume: float
+    consumers: int
+    playing: tuple[Playback, ...] = ()
+    error: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "source": self.source,
+            "microphoneOpen": self.microphone_open,
+            "muted": self.muted,
+            "volume": self.volume,
+            "consumers": self.consumers,
+            "playing": [p.to_json() for p in self.playing],
+        }
+        if self.microphone is not None:
+            data["microphone"] = self.microphone.to_json()
+        if self.error is not None:
+            data["error"] = self.error
+        return data
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Self:
+        microphone = data.get("microphone")
+        return cls(
+            source=data["source"],
+            microphone=Microphone.from_json(microphone) if microphone else None,
+            microphone_open=data["microphoneOpen"],
+            muted=data["muted"],
+            volume=data["volume"],
+            consumers=data["consumers"],
+            playing=tuple(Playback.from_json(p) for p in data["playing"]),
             error=data.get("error"),
         )

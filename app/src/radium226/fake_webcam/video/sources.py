@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
-from .ffmpeg import FrameReader, hwaccel_args
+from .ffmpeg import FrameReader, has_audio, hwaccel_args, pulse_output
 from .frame import Frame, Size, decode_jpeg, encode_jpeg
 
 
@@ -60,7 +60,16 @@ class LoopSource(Source):
 
 
 class VideoSource(Source):
-    def __init__(self, path: Path, *, once: bool, size: Size, fps: int, hwaccel: str) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        once: bool,
+        size: Size,
+        fps: int,
+        hwaccel: str,
+        audio_sink: str | None = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._latest: Frame | None = None
         input_args = [
@@ -69,7 +78,14 @@ class VideoSource(Source):
             *hwaccel_args(hwaccel),
             "-i", str(path),
         ]  # fmt: skip
-        self._reader = FrameReader(input_args, size, fps, self._on_frame, self._on_end)
+        # The video's sound goes into the fake microphone, from the same ffmpeg
+        # (and so, the same clock) as the frames.
+        audio = []
+        if audio_sink and has_audio(str(path)):
+            audio = pulse_output(audio_sink, f"video {path.name}")
+        self._reader = FrameReader(
+            input_args, size, fps, self._on_frame, self._on_end, extra_outputs=audio
+        )
 
     def _on_frame(self, frame: Frame) -> None:
         with self._lock:

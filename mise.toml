@@ -6,6 +6,8 @@ uv = "latest"
 # In the repository, everything (socket, config, data) lives in .dev/, so the
 # dev daemon never touches nor clashes with the installed (systemd) one.
 FAKE_WEBCAM_HOME = "{{ config_root }}/.dev"
+# The dev fake microphone is "Fake Microphone (fake-webcam-dev)", next to the installed one.
+FAKE_WEBCAM_AUDIO_NAME = "fake-webcam-dev"
 
 # --- App ---------------------------------------------------------------------
 

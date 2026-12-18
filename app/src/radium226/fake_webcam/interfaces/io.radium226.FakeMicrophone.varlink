@@ -1,0 +1,91 @@
+# Control the fake microphone: the real microphone, plus sounds played into it.
+interface io.radium226.FakeMicrophone
+
+# A real microphone (a PipeWire source).
+type Microphone (
+  name: string,
+  description: string
+)
+
+# Something playing into the fake microphone.
+type Playback (
+  id: int,
+  path: string,
+  # 1.0 is the file's own volume.
+  volume: float,
+  # Play again and again, until stopped.
+  loop: bool,
+  # Mute the real microphone while this plays.
+  replace: bool
+)
+
+# A sound of the soundboard.
+type Sound (
+  name: string,
+  path: string
+)
+
+type Status (
+  # The PipeWire source apps should use as their microphone.
+  source: string,
+  # The real microphone, if any.
+  microphone: ?Microphone,
+  # Whether the real microphone is being forwarded right now.
+  microphoneOpen: bool,
+  muted: bool,
+  # Volume of the real microphone (1.0 = unchanged).
+  volume: float,
+  # How many apps are recording from the fake microphone.
+  consumers: int,
+  playing: []Playback,
+  # The last thing that went wrong, if any.
+  error: ?string
+)
+
+# The current status.
+method GetStatus() -> (status: Status)
+
+# The current status, then the new one on every change (call with "more").
+method Watch() -> (status: Status)
+
+# The real microphones we can use.
+method ListMicrophones() -> (microphones: []Microphone)
+
+# Use another real microphone.
+method SetMicrophone(name: string) -> ()
+
+# Mute (or unmute) the real microphone: it's closed while muted. Sounds still play.
+method SetMuted(muted: bool) -> ()
+
+# Change the volume of the real microphone.
+method SetVolume(volume: float) -> ()
+
+# Play an audio (or video) file into the fake microphone.
+method Play(path: string, volume: ?float, loop: ?bool, replace: ?bool) -> (id: int)
+
+# Stop a playback, or all of them.
+method Stop(id: ?int) -> ()
+
+# The sounds of the soundboard.
+method ListSounds() -> (sounds: []Sound)
+
+# Play a sound of the soundboard.
+method PlaySound(name: string) -> (id: int)
+
+# There's no such file.
+error FileNotFound (path: string)
+
+# There's no such microphone.
+error MicrophoneNotFound (name: string)
+
+# There's no such sound.
+error SoundNotFound (name: string)
+
+# There's no such playback (it may have ended already).
+error PlaybackNotFound (id: int)
+
+# The fake microphone isn't available (no PipeWire, or disabled).
+error Unavailable (reason: string)
+
+# Something unexpected went wrong.
+error InternalError (message: string)
