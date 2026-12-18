@@ -196,6 +196,14 @@ class Popup(QWidget):
         layout.addLayout(row)
 
         row = QHBoxLayout()
+        row.addWidget(QLabel("Model"))
+        self._face_model = QComboBox()
+        self._face_model.addItem("HyperSwap (sharper)", "hyperswap")
+        self._face_model.addItem("InSwapper", "inswapper")
+        self._face_model.activated.connect(
+            lambda: self._change_effects(face_model=self._face_model.currentData())
+        )
+        row.addWidget(self._face_model)
         row.addWidget(QLabel("Real mouth"))
         self._mouth = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=100, value=0)
         self._mouth.setToolTip("How much of your real mouth shows: lips that follow yours")
@@ -367,6 +375,8 @@ class Popup(QWidget):
         if not self._mouth.isSliderDown():
             self._mouth.setValue(effects.mouth)
         self._mouth.setEnabled(effects.face is not None)
+        self._face_model.setCurrentIndex(max(0, self._face_model.findData(effects.face_model)))
+        self._face_model.setEnabled(effects.face is not None)
         if not self._text.hasFocus():
             self._text.setText(effects.text or "")
         busy = effects.background != Background.NONE or effects.mirror or effects.text

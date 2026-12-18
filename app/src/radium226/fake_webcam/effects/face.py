@@ -8,6 +8,7 @@ once, when the photo is chosen.
 """
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,22 @@ ARCFACE_TEMPLATE = np.array(
     ],
     np.float32,
 )
-SWAP_SIZE = 128
+# FaceFusion's "arcface_128": the same landmarks, the face a bit smaller in
+# the crop (more of the head around it). In 112×112 units, like ARCFACE_TEMPLATE.
+ARCFACE_128_TEMPLATE = (
+    np.array(
+        [
+            [0.36167656, 0.40387734],
+            [0.63696719, 0.40235469],
+            [0.50019687, 0.56044219],
+            [0.38710391, 0.72160547],
+            [0.61507734, 0.72034453],
+        ],
+        np.float32,
+    )
+    * 112
+)
+SWAP_SIZE = 128  # InSwapper's
 # Faces are looked for in a frame this wide at most (it's plenty, and fast).
 DETECTION_WIDTH = 640
 # How much each new frame's landmarks count (less: steadier but laggier).
@@ -56,9 +72,11 @@ def ordered(landmarks: np.ndarray) -> np.ndarray:
     return np.vstack([eyes, landmarks[2:3], mouth]).astype(np.float32)
 
 
-def alignment(landmarks: np.ndarray, size: int) -> np.ndarray:
+def alignment(
+    landmarks: np.ndarray, size: int, template: np.ndarray = ARCFACE_TEMPLATE
+) -> np.ndarray:
     """The 2×3 similarity transform from the frame to the aligned size×size crop."""
-    template = ARCFACE_TEMPLATE * (size / 112)
+    template = template * (size / 112)
     matrix, _ = cv2.estimateAffinePartial2D(ordered(landmarks), template, method=cv2.LMEDS)
     if matrix is None:  # Degenerate landmarks.
         matrix, _ = cv2.estimateAffinePartial2D(ordered(landmarks), template)
@@ -86,9 +104,10 @@ def mouth_mask(mouth_corners: np.ndarray, size: int) -> np.ndarray:
     return cv2.GaussianBlur(mask, (kernel, kernel), 0)
 
 
-# The parser's parts that are the mouth: inside, upper lip, lower lip.
-MOUTH_PARTS = [11, 12, 13]
-OTHER_PARTS = [part for part in range(19) if part not in MOUTH_PARTS]
+# The parser's parts (CelebAMask-HQ's): what's the face, and what's the mouth.
+# Not hair, ears, glasses, neck, hat: they stay real (and so do hands, over it).
+FACE_PARTS = [1, 2, 3, 4, 5, 10, 11, 12, 13]  # Skin, brows, eyes, nose, mouth, lips.
+MOUTH_PARTS = [11, 12, 13]  # Inside, upper lip, lower lip.
 PARSE_SIZE = 512
 # ImageNet's normalization, which the parser was trained with.
 PARSE_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
@@ -96,6 +115,8 @@ PARSE_STD = np.array([0.229, 0.224, 0.225], np.float32)
 # The same, as one multiply-add on 0-255 values.
 PARSE_SCALE = (1 / (255 * PARSE_STD)).astype(np.float32)
 PARSE_OFFSET = (-PARSE_MEAN / PARSE_STD).astype(np.float32)
+# Below this share of the crop, the "face" found is wrong: don't trust it.
+MIN_FACE_SHARE = 0.15
 
 
 def _parser_input(crop: Frame) -> np.ndarray:
@@ -103,8 +124,18 @@ def _parser_input(crop: Frame) -> np.ndarray:
     return np.ascontiguousarray((rgb * PARSE_SCALE + PARSE_OFFSET).transpose(2, 0, 1)[None])
 
 
+@dataclass(frozen=True)
+class Parts:
+    """Masks in the aligned crop, 0 to 1, soft edges."""
+
+    # Your face (None: not found well enough).
+    face: np.ndarray | None
+    # Your mouth, a bit wider.
+    mouth: np.ndarray
+
+
 class FaceParser:
-    """Where exactly your mouth is (lips, teeth, tongue): BiSeNet face parsing.
+    """Where exactly your face and mouth are: BiSeNet face parsing.
 
     On CUDA, its input is prepared on the GPU and its large output (19 parts ×
     512 × 512) stays there, read by CuPy: 8 ms per frame, instead of 22.
@@ -125,23 +156,46 @@ class FaceParser:
     def device(self) -> str:
         return models.device(self._session)
 
-    def mouth(self, frame: Frame, landmarks: np.ndarray, size: int) -> np.ndarray:
-        """Your mouth, in the size×size aligned crop: 0 to 1, soft edges."""
-        crop = cv2.warpAffine(frame, alignment(landmarks, PARSE_SIZE), (PARSE_SIZE,) * 2)
+    def labels(
+        self, frame: Frame, landmarks: np.ndarray, template: np.ndarray = ARCFACE_TEMPLATE
+    ) -> np.ndarray:
+        """Each pixel's part, in the 512×512 aligned crop."""
+        matrix = alignment(landmarks, PARSE_SIZE, template)
+        crop = cv2.warpAffine(frame, matrix, (PARSE_SIZE,) * 2)
         if self._cupy is not None:
-            mask = self._on_gpu(crop)
-        else:
-            mask = self._on_cpu(_parser_input(crop))
-        mask = cv2.resize(mask, (size, size), interpolation=cv2.INTER_AREA)
+            return self._on_gpu(crop)
+        return self._on_cpu(_parser_input(crop))
+
+    def parse(
+        self,
+        frame: Frame,
+        landmarks: np.ndarray,
+        size: int,
+        template: np.ndarray = ARCFACE_TEMPLATE,
+    ) -> Parts:
+        """The parts, in the size×size crop aligned on `template`."""
+        labels = self.labels(frame, landmarks, template)
+
+        def mask(parts: list[int]) -> np.ndarray:
+            found = np.isin(labels, parts).astype(np.float32)
+            return cv2.resize(found, (size, size), interpolation=cv2.INTER_AREA)
+
+        mouth = mask(MOUTH_PARTS)
         # A bit wider, then soft: no hard edge, and room for fast moves.
         grow = max(1, size // 64)
-        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1,) * 2))
-        kernel = (size // 24) | 1
-        return cv2.GaussianBlur(mask, (kernel, kernel), 0)
+        disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1,) * 2)
+        mouth = cv2.GaussianBlur(cv2.dilate(mouth, disc), ((size // 24) | 1,) * 2, 0)
+
+        face = mask(FACE_PARTS)
+        if face.mean() < MIN_FACE_SHARE:
+            return Parts(None, mouth)
+        # A bit inside, then soft: the seam falls on your skin, not on hair.
+        face = cv2.GaussianBlur(cv2.erode(face, disc), ((size // 12) | 1,) * 2, 0)
+        return Parts(face, mouth)
 
     def _on_cpu(self, blob: np.ndarray) -> np.ndarray:
         parts = np.asarray(self._session.run(None, {"input": blob})[0])[0]
-        return (parts[MOUTH_PARTS].max(0) > parts[OTHER_PARTS].max(0)).astype(np.float32)
+        return parts.argmax(0).astype(np.uint8)
 
     def _on_gpu(self, crop: Frame) -> np.ndarray:
         cp = self._cupy
@@ -158,7 +212,20 @@ class FaceParser:
         shape = output.shape()
         memory = cp.cuda.UnownedMemory(output.data_ptr(), int(np.prod(shape)) * 4, output)
         parts = cp.ndarray(shape, cp.float32, cp.cuda.MemoryPointer(memory, 0))[0]
-        return (parts[MOUTH_PARTS].max(0) > parts[OTHER_PARTS].max(0)).astype(cp.float32).get()
+        return parts.argmax(0).astype(cp.uint8).get()
+
+
+def match_colors(face: Frame, real: Frame, where: np.ndarray) -> Frame:
+    """`face`'s colors, moved to `real`'s (mean and spread, in Lab) where `where` is."""
+    weights = where > 0.5
+    if weights.sum() < 64:
+        return face
+    face_lab = cv2.cvtColor(face, cv2.COLOR_BGR2LAB).astype(np.float32)
+    real_lab = cv2.cvtColor(real, cv2.COLOR_BGR2LAB).astype(np.float32)
+    f, r = face_lab[weights], real_lab[weights]
+    scale = (r.std(0) + 1) / (f.std(0) + 1)
+    matched = (face_lab - f.mean(0)) * scale + r.mean(0)
+    return cv2.cvtColor(np.clip(matched, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def feather_mask(size: int) -> np.ndarray:
@@ -192,32 +259,138 @@ class FaceDetector:
         return face[4:14].reshape(5, 2) / scale
 
 
-class FaceSwap:
+class InSwapper:
+    """InsightFace's inswapper: 128×128, half precision (falls back to the full one)."""
+
+    name = "inswapper"
+    size = SWAP_SIZE
+    template = ARCFACE_TEMPLATE
+    needs = (models.INSWAPPER,)
+
     def __init__(self, models_dir: Path, *, gpu: bool) -> None:
+        self._models_dir, self._gpu = models_dir, gpu
+        path = models.ensure(models_dir, models.INSWAPPER)
+        self._fast: Any = models.session(path, gpu=gpu)
+        self._full: Any = None
+        self._session: Any = self._fast
+        self._emap = _emap(path)
+
+    @property
+    def device(self) -> str:
+        return models.device(self._session)
+
+    def latent(self, embedding: np.ndarray) -> np.ndarray:
+        latent = (embedding @ self._emap)[np.newaxis].astype(np.float32)
+        return latent / np.linalg.norm(latent)
+
+    def prepare(self, crop: Frame, latent: np.ndarray) -> None:
+        """The fast swapper, unless it overflows with this identity: the full one."""
+        if self._run(self._fast, crop, latent) is not None:
+            self._session = self._fast
+            return
+        log.warning("The fast face swap fails with this photo: using the full one (slower)")
+        # Not through the compositor's progress: rare, and only once.
+        if self._full is None:
+            path = models.ensure(self._models_dir, models.INSWAPPER_FULL)
+            self._full = models.session(path, gpu=self._gpu)
+        self._session = self._full
+
+    def run(self, crop: Frame, latent: np.ndarray) -> tuple[Frame | None, np.ndarray | None]:
+        return self._run(self._session, crop, latent), None
+
+    @staticmethod
+    def _run(session: Any, crop: Frame, latent: np.ndarray) -> Frame | None:
+        """The swapped crop (BGR, uint8), or None if the model overflowed (NaN)."""
+        blob = cv2.dnn.blobFromImage(crop, 1 / 255, (SWAP_SIZE, SWAP_SIZE), (0, 0, 0), swapRB=True)
+        out = np.asarray(session.run(None, {"target": blob, "source": latent})[0])[0]
+        if not np.isfinite(out).all():
+            return None
+        return np.clip(out.transpose(1, 2, 0) * 255, 0, 255)[:, :, ::-1].astype(np.uint8)
+
+
+class HyperSwap:
+    """FaceFusion's HyperSwap: 256×256, as fast as inswapper's 128×128 (25 ms).
+
+    Its input format checked by swapping a face with its own identity: 46 dB
+    PSNR with the arcface_128 template and -1..1 values; 30 to 39 otherwise.
+    """
+
+    name = "hyperswap"
+    size = 256
+    template = ARCFACE_128_TEMPLATE
+    needs = (models.HYPERSWAP,)
+
+    def __init__(self, models_dir: Path, *, gpu: bool) -> None:
+        self._session = models.session(models.ensure(models_dir, models.HYPERSWAP), gpu=gpu)
+
+    @property
+    def device(self) -> str:
+        return models.device(self._session)
+
+    def latent(self, embedding: np.ndarray) -> np.ndarray:
+        return embedding[np.newaxis].astype(np.float32)
+
+    def prepare(self, crop: Frame, latent: np.ndarray) -> None:
+        pass
+
+    def run(self, crop: Frame, latent: np.ndarray) -> tuple[Frame | None, np.ndarray | None]:
+        """The swapped crop, and the model's own face mask (0 to 1)."""
+        blob = cv2.dnn.blobFromImage(
+            crop, 1 / 127.5, (self.size, self.size), (127.5,) * 3, swapRB=True
+        )
+        out, mask = self._session.run(None, {"source": latent, "target": blob})
+        face = np.asarray(out)[0]
+        if not np.isfinite(face).all():
+            return None, None
+        face = np.clip((face.transpose(1, 2, 0) * 0.5 + 0.5) * 255, 0, 255)[:, :, ::-1]
+        return face.astype(np.uint8), np.asarray(mask)[0, 0].astype(np.float32)
+
+
+SWAPPERS: dict[str, type[InSwapper] | type[HyperSwap]] = {
+    InSwapper.name: InSwapper,
+    HyperSwap.name: HyperSwap,
+}
+Swapper = InSwapper | HyperSwap
+
+
+class FaceSwap:
+    def __init__(self, models_dir: Path, *, gpu: bool, model: str = HyperSwap.name) -> None:
         self._models_dir = models_dir
         self._gpu = gpu
         self._detector = FaceDetector(models_dir)
-        swapper = models.ensure(models_dir, models.INSWAPPER)
         self._recognizer = models.session(models.ensure(models_dir, models.ARCFACE), gpu=gpu)
-        # The half precision swapper, fast; the full one, loaded if needed.
-        self._fast: Any = models.session(swapper, gpu=gpu)
-        self._full: Any = None
-        self._swapper: Any = self._fast
-        self._emap = _emap(swapper)
+        self._swapper: Swapper = self.load(model)
+        self._mask = feather_mask(self._swapper.size)
         self._failures = 0
-        self._mask = feather_mask(SWAP_SIZE)
+        # The photo's face: its ArcFace embedding, where it is, and the latent
+        # identity the swapper wants.
+        self._photo: tuple[Frame, np.ndarray, np.ndarray] | None = None
         self._identity: np.ndarray | None = None
         self.photo: str | None = None
-        # How much of your real mouth shows through, 0 to 1: lips that are yours
-        # (inswapper draws mouths soft and half closed).
+        # How much of your real mouth shows through, 0 to 1: lips that are yours.
         self.mouth = 0.0
-        # Where your mouth is, exactly; without it, an ellipse around it.
+        # Where your face and mouth are, exactly; without it, the swapper's mask
+        # (or a square) and an ellipse around the mouth.
         self.parser: FaceParser | None = None
         self.reset()
 
     @property
     def device(self) -> str:
-        return models.device(self._swapper)
+        return self._swapper.device
+
+    @property
+    def model(self) -> str:
+        return self._swapper.name
+
+    def load(self, model: str) -> Swapper:
+        """A swapper (its models must be downloaded); `use` it after."""
+        return SWAPPERS[model](self._models_dir, gpu=self._gpu)
+
+    def use(self, swapper: Swapper) -> None:
+        self._swapper = swapper
+        self._mask = feather_mask(swapper.size)
+        if self._photo is not None:
+            self._identity = self._identity_for(*self._photo)
 
     def reset(self) -> None:
         """Forget where the face was (after a cut)."""
@@ -233,39 +406,29 @@ class FaceSwap:
         landmarks = self._detector.largest(image)
         if landmarks is None:
             raise NoFaceError(path)
-        identity = self.identity(image, landmarks)
-        self._swapper = self._pick_swapper(image, landmarks, identity)
-        self._identity, self.photo, self._failures = identity, path, 0
+        self._photo = (image, landmarks, self.embedding(image, landmarks))
+        self._identity = self._identity_for(*self._photo)
+        self.photo, self._failures = path, 0
 
-    def _pick_swapper(self, image: Frame, landmarks: np.ndarray, identity: np.ndarray) -> Any:
-        """The fast swapper, unless it overflows with this identity: the full one."""
-        crop = cv2.warpAffine(image, alignment(landmarks, SWAP_SIZE), (SWAP_SIZE, SWAP_SIZE))
-        if self._run(self._fast, crop, identity) is not None:
-            return self._fast
-        log.warning("The fast face swap fails with this photo: using the full one (slower)")
-        # Not through the compositor's progress: rare, and only once.
-        if self._full is None:
-            path = models.ensure(self._models_dir, models.INSWAPPER_FULL)
-            self._full = models.session(path, gpu=self._gpu)
-        return self._full
+    def _identity_for(
+        self, image: Frame, landmarks: np.ndarray, embedding: np.ndarray
+    ) -> np.ndarray:
+        swapper = self._swapper
+        latent = swapper.latent(embedding)
+        matrix = alignment(landmarks, swapper.size, swapper.template)
+        swapper.prepare(cv2.warpAffine(image, matrix, (swapper.size,) * 2), latent)
+        return latent
 
-    @staticmethod
-    def _run(swapper: Any, crop: Frame, identity: np.ndarray) -> np.ndarray | None:
-        """The swapped crop (BGR, uint8), or None if the model overflowed (NaN)."""
-        blob = cv2.dnn.blobFromImage(crop, 1 / 255, (SWAP_SIZE, SWAP_SIZE), (0, 0, 0), swapRB=True)
-        out = np.asarray(swapper.run(None, {"target": blob, "source": identity})[0])[0]
-        if not np.isfinite(out).all():
-            return None
-        return np.clip(out.transpose(1, 2, 0) * 255, 0, 255)[:, :, ::-1].astype(np.uint8)
-
-    def identity(self, image: Frame, landmarks: np.ndarray) -> np.ndarray:
-        """The face's identity, as the swapper wants it: (1, 512), unit length."""
+    def embedding(self, image: Frame, landmarks: np.ndarray) -> np.ndarray:
+        """The face's ArcFace embedding: (512,), unit length."""
         crop = cv2.warpAffine(image, alignment(landmarks, 112), (112, 112))
         blob = cv2.dnn.blobFromImage(crop, 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True)
         embedding = np.asarray(self._recognizer.run(None, {"input": blob})[0])[0]
-        embedding /= np.linalg.norm(embedding)
-        latent = (embedding @ self._emap)[np.newaxis].astype(np.float32)
-        return latent / np.linalg.norm(latent)
+        return embedding / np.linalg.norm(embedding)
+
+    def identity(self, image: Frame, landmarks: np.ndarray) -> np.ndarray:
+        """The face's identity, as the swapper wants it."""
+        return self._swapper.latent(self.embedding(image, landmarks))
 
     def apply(self, frame: Frame) -> Frame:
         if self._identity is None:
@@ -293,22 +456,31 @@ class FaceSwap:
         return self._landmarks
 
     def swap(self, frame: Frame, landmarks: np.ndarray, identity: np.ndarray) -> Frame:
-        matrix = alignment(landmarks, SWAP_SIZE)
-        crop = cv2.warpAffine(frame, matrix, (SWAP_SIZE, SWAP_SIZE))
-        face = self._run(self._swapper, crop, identity)
+        swapper = self._swapper
+        size, template = swapper.size, swapper.template
+        matrix = alignment(landmarks, size, template)
+        crop = cv2.warpAffine(frame, matrix, (size, size))
+        face, model_mask = swapper.run(crop, identity)
         if face is None:  # Rather the real face than broken pixels.
             self._failures += 1
             if self._failures == 1:
                 log.warning("The face swap failed on a frame (NaN): showing it as it is")
             return frame
         mask = self._mask
+        parts = self.parser.parse(frame, landmarks, size, template) if self.parser else None
+        if parts is not None and parts.face is not None:
+            # Only over your face, in its colors: no square seam, no tone change.
+            mask = mask * parts.face
+            face = match_colors(face, crop, parts.face)
+        elif model_mask is not None:
+            mask = mask * model_mask
         if self.mouth > 0:
-            if self.parser is not None:
-                mouth = self.parser.mouth(frame, landmarks, SWAP_SIZE)
+            if parts is not None:
+                mouth = parts.mouth
             else:
                 corners = ordered(landmarks)[3:5]
                 in_crop = np.hstack([corners, np.ones((2, 1), np.float32)]) @ matrix.T
-                mouth = mouth_mask(in_crop, SWAP_SIZE)
+                mouth = mouth_mask(in_crop, size)
             mask = mask * (1 - self.mouth * mouth)
         return paste(frame, face, mask, matrix)
 

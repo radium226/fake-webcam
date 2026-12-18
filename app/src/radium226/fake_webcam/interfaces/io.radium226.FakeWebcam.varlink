@@ -33,7 +33,10 @@ type Effects (
   face: ?string,
   # How much of your real mouth shows through the swapped face, 0 to 100:
   # lips that move exactly like yours.
-  mouth: ?int
+  mouth: ?int,
+  # The face swap model: hyperswap (256×256, sharper, the default) or
+  # inswapper (128×128).
+  faceModel: ?(hyperswap, inswapper)
 )
 
 # A real camera.

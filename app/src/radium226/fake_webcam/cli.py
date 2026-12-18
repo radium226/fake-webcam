@@ -66,7 +66,7 @@ def _format(status: Status) -> str:
             parts.append(f"background {effects.background_image}")
         if effects.face:
             mouth = f", real mouth {effects.mouth}%" if effects.mouth else ""
-            parts.append(f"face swapped with {effects.face}{mouth}")
+            parts.append(f"face swapped with {effects.face} ({effects.face_model}{mouth})")
         if effects.mirror:
             parts.append("mirror")
         if effects.text:
@@ -244,6 +244,11 @@ def show_image(path: Path) -> None:
 )
 @click.option("--no-face", is_flag=True, help="Your real face.")
 @click.option(
+    "--face-model",
+    type=click.Choice(["hyperswap", "inswapper"]),
+    help="The face swap model: hyperswap (sharper) or inswapper.",
+)
+@click.option(
     "--mouth",
     type=click.IntRange(0, 100),
     help="How much of your real mouth shows through the swapped face (0 to 100).",
@@ -258,6 +263,7 @@ def effects(
     no_background: bool,
     face: Path | None,
     no_face: bool,
+    face_model: str | None,
     mouth: int | None,
     mirror: bool | None,
     text: str | None,
@@ -281,6 +287,8 @@ def effects(
             changes["face"] = None
         if mouth is not None:
             changes["mouth"] = mouth
+        if face_model is not None:
+            changes["face_model"] = face_model
         if strength is not None:
             changes["blur"] = strength
         if mirror is not None:

@@ -240,6 +240,9 @@ class MicrophoneStatus:
 # --- Effects (io.radium226.FakeWebcam) ------------------------------------------
 
 
+FACE_MODELS = ("hyperswap", "inswapper")
+
+
 class Background(StrEnum):
     NONE = "none"
     BLUR = "blur"
@@ -259,6 +262,8 @@ class Effects:
     face: str | None = None
     # How much of your real mouth shows through the swapped face, 0 to 100.
     mouth: int = 0
+    # The face swap model: hyperswap (256×256, sharper) or inswapper (128×128).
+    face_model: str = "hyperswap"
 
     def __post_init__(self) -> None:
         if self.background == Background.IMAGE and not self.background_image:
@@ -267,6 +272,8 @@ class Effects:
             raise ValueError("blur goes from 1 to 100")
         if not 0 <= self.mouth <= 100:
             raise ValueError("mouth goes from 0 to 100")
+        if self.face_model not in FACE_MODELS:
+            raise ValueError(f"face model is one of {', '.join(FACE_MODELS)}")
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -282,6 +289,7 @@ class Effects:
             data["face"] = self.face
         if self.mouth:
             data["mouth"] = self.mouth
+        data["faceModel"] = self.face_model
         return data
 
     @classmethod
@@ -294,4 +302,5 @@ class Effects:
             text=data.get("text") or None,
             face=data.get("face") or None,
             mouth=int(data.get("mouth", 0)),
+            face_model=data.get("faceModel") or "hyperswap",
         )

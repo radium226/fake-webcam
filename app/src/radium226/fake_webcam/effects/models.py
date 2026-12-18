@@ -70,6 +70,16 @@ INSWAPPER = Model(
     "c4eccca86ad177586c85c28bf1a64a9d9ed237e283a15818d831f7facfd3f420",
     265,
 )
+# FaceFusion's HyperSwap: 256×256, sharper than inswapper's 128×128, as fast.
+# FaceFusion is under OpenRAIL-AS (no deceptive use, among others); the
+# model's own license isn't stated in the release.
+HYPERSWAP = Model(
+    "hyperswap_1a_256.onnx",
+    "https://github.com/facefusion/facefusion-assets/releases/download/models-3.3.0/"
+    "hyperswap_1a_256.onnx",
+    "c0e98a8a03a238f461ed3d2570e426b49f46745ee400854a60dceeb70c246add",
+    384,
+)
 INSWAPPER_FULL = Model(
     "inswapper_128.onnx",
     "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/"
@@ -133,12 +143,15 @@ def session(path: Path, *, gpu: bool) -> Any:
         import onnxruntime as ort
     except ImportError as e:
         raise EffectsUnavailable("onnxruntime isn't installed (the gpu extra)") from e
-    providers = ["CPUExecutionProvider"]
+    providers: list[Any] = ["CPUExecutionProvider"]
     if gpu and "CUDAExecutionProvider" in ort.get_available_providers():
         # CUDA & cuDNN may come as Python wheels (nvidia-*): load them.
         if hasattr(ort, "preload_dlls"):
             ort.preload_dlls()
-        providers.insert(0, "CUDAExecutionProvider")
+        # GPU memory as needed, not in doubling chunks: laptop GPUs are small
+        # (4 GB), and several models share it.
+        cuda = {"arena_extend_strategy": "kSameAsRequested"}
+        providers.insert(0, ("CUDAExecutionProvider", cuda))
     options = ort.SessionOptions()
     options.log_severity_level = 3
     return ort.InferenceSession(str(path), options, providers=providers)
