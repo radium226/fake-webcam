@@ -257,12 +257,16 @@ class Effects:
     text: str | None = None
     # A photo: your face is swapped with the face in it.
     face: str | None = None
+    # How much of your real mouth shows through the swapped face, 0 to 100.
+    mouth: int = 0
 
     def __post_init__(self) -> None:
         if self.background == Background.IMAGE and not self.background_image:
             raise ValueError("An image background needs an image")
         if not 1 <= self.blur <= 100:
             raise ValueError("blur goes from 1 to 100")
+        if not 0 <= self.mouth <= 100:
+            raise ValueError("mouth goes from 0 to 100")
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -276,6 +280,8 @@ class Effects:
             data["text"] = self.text
         if self.face:
             data["face"] = self.face
+        if self.mouth:
+            data["mouth"] = self.mouth
         return data
 
     @classmethod
@@ -287,4 +293,5 @@ class Effects:
             mirror=bool(data.get("mirror", False)),
             text=data.get("text") or None,
             face=data.get("face") or None,
+            mouth=int(data.get("mouth", 0)),
         )

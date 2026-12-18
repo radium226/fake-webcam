@@ -65,7 +65,8 @@ def _format(status: Status) -> str:
         elif effects.background == Background.IMAGE:
             parts.append(f"background {effects.background_image}")
         if effects.face:
-            parts.append(f"face swapped with {effects.face}")
+            mouth = f", real mouth {effects.mouth}%" if effects.mouth else ""
+            parts.append(f"face swapped with {effects.face}{mouth}")
         if effects.mirror:
             parts.append("mirror")
         if effects.text:
@@ -242,6 +243,11 @@ def show_image(path: Path) -> None:
     help="Swap your face with the face in this photo.",
 )
 @click.option("--no-face", is_flag=True, help="Your real face.")
+@click.option(
+    "--mouth",
+    type=click.IntRange(0, 100),
+    help="How much of your real mouth shows through the swapped face (0 to 100).",
+)
 @click.option("--mirror/--no-mirror", default=None, help="Flip left and right.")
 @click.option("--text", help='A banner at the bottom ("" to remove it).')
 @click.option("--clear", is_flag=True, help="No effects at all.")
@@ -252,6 +258,7 @@ def effects(
     no_background: bool,
     face: Path | None,
     no_face: bool,
+    mouth: int | None,
     mirror: bool | None,
     text: str | None,
     clear: bool,
@@ -272,6 +279,8 @@ def effects(
             changes["face"] = str(face.absolute())
         if no_face:
             changes["face"] = None
+        if mouth is not None:
+            changes["mouth"] = mouth
         if strength is not None:
             changes["blur"] = strength
         if mirror is not None:

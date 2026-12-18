@@ -30,7 +30,10 @@ type Effects (
   # A banner at the bottom, e.g. "Be right back".
   text: ?string,
   # A photo: your face is swapped with the face in it (e.g. a younger you).
-  face: ?string
+  face: ?string,
+  # How much of your real mouth shows through the swapped face, 0 to 100:
+  # lips that move exactly like yours.
+  mouth: ?int
 )
 
 # A real camera.

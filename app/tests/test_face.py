@@ -19,6 +19,7 @@ from radium226.fake_webcam.effects.face import (
     NoFaceError,
     alignment,
     feather_mask,
+    mouth_mask,
     ordered,
     paste,
 )
@@ -209,3 +210,42 @@ def test_models_load_once_with_progress(tmp_path: Path, monkeypatch: pytest.Monk
     assert compositor.effects == effects
     assert f"Downloading {effect_models.INSWAPPER.name}: 3 / 265 MB" in seen
     assert compositor.loading is None and seen[-1] is None  # Done.
+
+
+def test_mouth_mask_follows_the_mouth() -> None:
+    corners = np.array([[50.0, 100.0], [80.0, 100.0]], np.float32)
+    mask = mouth_mask(corners, SWAP_SIZE)
+    assert mask[103, 65] > 0.9  # Between the lips, a bit below the corners.
+    assert mask[115, 65] > 0.5  # Where the lower lip goes, mouth open.
+    assert mask[50, 65] == 0 and mask[100, 10] == 0  # Not the eyes, not the cheek.
+    tilted = mouth_mask(np.array([[50.0, 95.0], [80.0, 105.0]], np.float32), SWAP_SIZE)
+    assert not np.array_equal(tilted, mask)  # It turns with the head.
+
+
+def test_real_mouth_shows_through(swap: FaceSwap) -> None:
+    frame = noise(5)
+    rng = np.random.default_rng(0)
+    identity = rng.standard_normal((1, 512)).astype(np.float32)
+    identity /= np.linalg.norm(identity)
+    mouth = ((LANDMARKS[3] + LANDMARKS[4]) / 2 + (0, 6)).astype(int)
+    cheek = (LANDMARKS[0] + (0, 40)).astype(int)
+    try:
+        swap.mouth = 0.0
+        swapped = swap.swap(frame, LANDMARKS, identity).astype(int)
+        swap.mouth = 1.0
+        with_mouth = swap.swap(frame, LANDMARKS, identity).astype(int)
+    finally:
+        swap.mouth = 0.0
+    real = frame.astype(int)
+    at = (mouth[1], mouth[0])
+    assert np.abs(with_mouth[at] - real[at]).max() <= 2  # Your mouth...
+    assert np.abs(swapped[at] - real[at]).max() > 2  # ...where it was swapped.
+    cheek_at = (cheek[1], cheek[0])
+    assert np.array_equal(with_mouth[cheek_at], swapped[cheek_at])  # The rest: swapped.
+
+
+def test_mouth_setting() -> None:
+    assert Effects.from_json(Effects(face="a.jpg", mouth=70).to_json()).mouth == 70
+    assert Effects.from_json({"background": "none"}).mouth == 0
+    with pytest.raises(ValueError):
+        Effects(mouth=101)

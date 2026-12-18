@@ -163,6 +163,8 @@ class Compositor:
                     self._face_swap.set_photo(effects.face)
         with self._lock:
             self._effects, self._background_image = effects, image
+            if self._face_swap is not None:
+                self._face_swap.mouth = effects.mouth / 100
 
     def reset(self) -> None:
         """A cut (new source, camera reopened): matting starts afresh."""

@@ -65,6 +65,27 @@ def alignment(landmarks: np.ndarray, size: int) -> np.ndarray:
     return matrix
 
 
+def mouth_mask(mouth_corners: np.ndarray, size: int) -> np.ndarray:
+    """Where the mouth is, in the aligned crop: an ellipse with soft edges.
+
+    `mouth_corners`: the 2 mouth corners, in the crop. The ellipse reaches
+    lower than the corners, so that an open mouth stays inside.
+    """
+    left, right = mouth_corners
+    width = float(np.linalg.norm(right - left))
+    mask = np.zeros((size, size), np.float32)
+    if width < 1:
+        return mask
+    across = (right - left) / width
+    down = np.array([-across[1], across[0]])  # Perpendicular, towards the chin.
+    center = (left + right) / 2 + down * 0.25 * width
+    angle = float(np.degrees(np.arctan2(across[1], across[0])))
+    axes = (round(0.75 * width), round(0.6 * width))
+    cv2.ellipse(mask, (round(center[0]), round(center[1])), axes, angle, 0, 360, 1.0, -1)
+    kernel = (size // 10) | 1
+    return cv2.GaussianBlur(mask, (kernel, kernel), 0)
+
+
 def feather_mask(size: int) -> np.ndarray:
     """Where the swapped face shows, in the aligned crop: the middle, soft edges."""
     mask = np.zeros((size, size), np.float32)
@@ -112,6 +133,9 @@ class FaceSwap:
         self._mask = feather_mask(SWAP_SIZE)
         self._identity: np.ndarray | None = None
         self.photo: str | None = None
+        # How much of your real mouth shows through, 0 to 1: lips that are yours
+        # (inswapper draws mouths soft and half closed).
+        self.mouth = 0.0
         self.reset()
 
     @property
@@ -200,7 +224,12 @@ class FaceSwap:
             if self._failures == 1:
                 log.warning("The face swap failed on a frame (NaN): showing it as it is")
             return frame
-        return paste(frame, face, self._mask, matrix)
+        mask = self._mask
+        if self.mouth > 0:
+            corners = ordered(landmarks)[3:5]
+            in_crop = np.hstack([corners, np.ones((2, 1), np.float32)]) @ matrix.T
+            mask = mask * (1 - self.mouth * mouth_mask(in_crop, SWAP_SIZE))
+        return paste(frame, face, mask, matrix)
 
 
 def paste(frame: Frame, face: Frame, mask: np.ndarray, matrix: np.ndarray) -> Frame:

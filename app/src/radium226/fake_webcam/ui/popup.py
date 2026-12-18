@@ -195,6 +195,14 @@ class Popup(QWidget):
         row.addWidget(real)
         layout.addLayout(row)
 
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Real mouth"))
+        self._mouth = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=100, value=0)
+        self._mouth.setToolTip("How much of your real mouth shows: lips that follow yours")
+        self._mouth.sliderReleased.connect(lambda: self._change_effects(mouth=self._mouth.value()))
+        row.addWidget(self._mouth)
+        layout.addLayout(row)
+
         self._effects_label = QLabel()
         self._effects_label.setStyleSheet("color: gray")
         layout.addWidget(self._effects_label)
@@ -356,6 +364,9 @@ class Popup(QWidget):
         self._blur.setEnabled(effects.background == Background.BLUR)
         self._mirror.setChecked(effects.mirror)
         self._face.setText(f"Face: {Path(effects.face).name}" if effects.face else "Your face")
+        if not self._mouth.isSliderDown():
+            self._mouth.setValue(effects.mouth)
+        self._mouth.setEnabled(effects.face is not None)
         if not self._text.hasFocus():
             self._text.setText(effects.text or "")
         busy = effects.background != Background.NONE or effects.mirror or effects.text
