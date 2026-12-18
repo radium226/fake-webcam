@@ -17,9 +17,10 @@ dependencies = [
 
 [project.optional-dependencies]
 # GPU frame processing (CuPy) and person segmentation (ONNX Runtime on CUDA).
+# The CUDA 13 runtime libraries come as wheels (no system CUDA needed).
 gpu = [
-    "cupy-cuda12x>=13.4",
-    "onnxruntime-gpu>=1.21",
+    "cupy-cuda13x[ctk]>=14",
+    "onnxruntime-gpu[cuda,cudnn]>=1.23",
 ]
 
 [project.scripts]

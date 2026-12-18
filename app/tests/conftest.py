@@ -7,10 +7,12 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
+
+from radium226.fake_webcam.client import FakeWebcamClient
 
 
 @pytest.fixture
@@ -35,3 +37,9 @@ def daemon(home: Path) -> Iterator[Path]:
     yield socket
     process.terminate()
     assert process.wait(timeout=10) == 0
+
+
+@pytest.fixture
+async def client(daemon: Path) -> AsyncIterator[FakeWebcamClient]:
+    async with await FakeWebcamClient.connect(daemon) as client:
+        yield client

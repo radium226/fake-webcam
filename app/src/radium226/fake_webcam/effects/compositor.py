@@ -1,0 +1,139 @@
+"""Effects on the camera's frames: background (blur or image), mirror, text banner.
+
+The blend of person and background runs on the GPU with CuPy when it can,
+else with NumPy: CuPy has NumPy's API, so it's the same code (`xp`).
+"""
+
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from ..model import Background, Effects
+from ..video.frame import Frame, Size
+from .matting import Matting, MattingUnavailable, ensure_model
+
+log = logging.getLogger(__name__)
+
+
+def _array_module(gpu: bool) -> tuple[Any, str]:
+    if gpu:
+        try:
+            import cupy
+
+            # Fails here if CUDA can't be used, including compiling kernels
+            # (which needs NVRTC), as the blend does.
+            probe = cupy.zeros((2, 2, 3), cupy.float32) * cupy.ones((2, 2, 1), cupy.float32)
+            (probe * 0.5 + 1).astype(cupy.uint8).get()
+            return cupy, "cuda"
+        except Exception as e:  # ImportError, CUDA errors...
+            log.info("No GPU compositing (%s): using the CPU", e)
+    return np, "cpu"
+
+
+def cover(image: Frame, size: Size) -> Frame:
+    """Fill `size` with `image`, keeping its aspect ratio, cropping what's over."""
+    w, h = size
+    ih, iw = image.shape[:2]
+    scale = max(w / iw, h / ih)
+    resized = cv2.resize(image, (round(iw * scale), round(ih * scale)))
+    y, x = (resized.shape[0] - h) // 2, (resized.shape[1] - w) // 2
+    return resized[y : y + h, x : x + w]
+
+
+def blur(frame: Frame, strength: int) -> Frame:
+    """A strong blur, cheaply: on a quarter of the frame, then scaled back."""
+    h, w = frame.shape[:2]
+    small = cv2.resize(frame, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+    kernel = max(3, (strength // 2) * 2 + 1)
+    small = cv2.GaussianBlur(small, (kernel, kernel), 0)
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def banner(frame: Frame, text: str) -> Frame:
+    h, w = frame.shape[:2]
+    frame = frame.copy()
+    height = max(40, h // 9)
+    band = frame[h - height :]
+    band[:] = (band * 0.35).astype(np.uint8)
+    font, scale, thickness = cv2.FONT_HERSHEY_SIMPLEX, height / 60, max(1, round(height / 30))
+    (tw, th), _ = cv2.getTextSize(text, font, scale, thickness)
+    origin = ((w - tw) // 2, h - (height - th) // 2)
+    cv2.putText(frame, text, origin, font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
+    return frame
+
+
+class Compositor:
+    def __init__(self, size: Size, models_dir: Path, *, gpu: bool) -> None:
+        self._size = size
+        self._models_dir = models_dir
+        self._gpu = gpu
+        self._xp, self.compositing_device = _array_module(gpu)
+        self._lock = threading.Lock()
+        self._effects = Effects()
+        self._background_image: Frame | None = None
+        self._matting: Matting | None = None
+        # Milliseconds per frame, smoothed.
+        self.frame_time = 0.0
+
+    @property
+    def effects(self) -> Effects:
+        return self._effects
+
+    @property
+    def matting_device(self) -> str | None:
+        return self._matting.device if self._matting is not None else None
+
+    def set_effects(self, effects: Effects) -> None:
+        """Raises MattingUnavailable or ValueError (unreadable image)."""
+        image = None
+        if effects.background == Background.IMAGE:
+            assert effects.background_image is not None
+            raw = cv2.imread(str(Path(effects.background_image).expanduser()), cv2.IMREAD_COLOR)
+            if raw is None:
+                raise ValueError(f"Can't read image {effects.background_image}")
+            image = cover(raw, self._size)
+        if effects.background != Background.NONE and self._matting is None:
+            self._matting = Matting(ensure_model(self._models_dir), gpu=self._gpu)
+            log.info("Segmentation on %s, compositing on %s", self._matting.device,
+                     self.compositing_device)  # fmt: skip
+        with self._lock:
+            self._effects, self._background_image = effects, image
+
+    def reset(self) -> None:
+        """A cut (new source, camera reopened): matting starts afresh."""
+        if self._matting is not None:
+            self._matting.reset()
+
+    def apply(self, frame: Frame, *, person: bool) -> Frame:
+        """`person`: whether the frame is the camera (else, only text applies)."""
+        started = time.perf_counter()
+        with self._lock:
+            effects, image = self._effects, self._background_image
+        if person:
+            if effects.background != Background.NONE and self._matting is not None:
+                background = image if image is not None else blur(frame, effects.blur)
+                frame = self._blend(frame, background, self._matting.alpha(frame))
+            if effects.mirror:
+                frame = frame[:, ::-1]
+        if effects.text:
+            frame = banner(frame, effects.text)
+        elapsed = (time.perf_counter() - started) * 1000
+        self.frame_time = 0.9 * self.frame_time + 0.1 * elapsed
+        return frame
+
+    def _blend(self, person: Frame, background: Frame, alpha: np.ndarray) -> Frame:
+        xp = self._xp
+        a = xp.asarray(alpha)[:, :, None]
+        out = xp.asarray(person, dtype=xp.float32) * a + xp.asarray(
+            background, dtype=xp.float32
+        ) * (1 - a)
+        out = out.astype(xp.uint8)
+        return out.get() if xp is not np else out
+
+
+__all__ = ["Compositor", "MattingUnavailable", "blur", "banner", "cover"]

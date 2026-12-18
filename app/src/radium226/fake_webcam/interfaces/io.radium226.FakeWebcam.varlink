@@ -17,6 +17,20 @@ type Source (
   audio: ?bool
 )
 
+# What's done to the camera's frames.
+type Effects (
+  # none, blur: a blurred background, image: an image as background.
+  background: (none, blur, image),
+  # The background image (image).
+  backgroundImage: ?string,
+  # How blurry the background is, 1 to 100 (blur).
+  blur: ?int,
+  # Flip left and right.
+  mirror: ?bool,
+  # A banner at the bottom, e.g. "Be right back".
+  text: ?string
+)
+
 # A real camera.
 type Camera (
   path: string,
@@ -39,7 +53,12 @@ type Status (
   # The last thing that went wrong, if any.
   error: ?string,
   # Something that keeps apps from seeing the fake webcam, and how to fix it.
-  warning: ?string
+  warning: ?string,
+  effects: Effects,
+  # Where effects run: cuda, cpu (or none).
+  effectsDevice: string,
+  # Milliseconds spent on effects per frame.
+  frameTime: float
 )
 
 # The current status.
@@ -50,6 +69,9 @@ method Watch() -> (status: Status)
 
 # Change what the fake webcam shows.
 method Show(source: Source) -> ()
+
+# Change the effects (they're kept across restarts).
+method SetEffects(effects: Effects) -> ()
 
 # The real cameras we can use.
 method ListCameras() -> (cameras: []Camera)
@@ -62,6 +84,9 @@ error FileNotFound (path: string)
 
 # There's no such camera.
 error CameraNotFound (path: string)
+
+# Background effects need the segmentation model, which isn't available.
+error EffectsUnavailable (reason: string)
 
 # There's no camera recording to loop yet: show the camera to an app first.
 error NothingToLoop ()

@@ -81,10 +81,18 @@ class Status:
     error: str | None = None
     # Something that keeps apps from seeing the fake webcam, and how to fix it.
     warning: str | None = None
+    effects: Effects | None = None
+    # Where effects run: "cuda", "cpu" (or "none").
+    effects_device: str = "none"
+    # Milliseconds spent on effects per frame.
+    frame_time: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {
             "source": self.source.to_json(),
+            "effects": (self.effects or Effects()).to_json(),
+            "effectsDevice": self.effects_device,
+            "frameTime": self.frame_time,
             "device": self.device,
             "width": self.width,
             "height": self.height,
@@ -114,6 +122,9 @@ class Status:
             consumers=data["consumers"],
             error=data.get("error"),
             warning=data.get("warning"),
+            effects=Effects.from_json(data.get("effects") or {}),
+            effects_device=data.get("effectsDevice", "none"),
+            frame_time=data.get("frameTime", 0.0),
         )
 
 
@@ -219,4 +230,52 @@ class MicrophoneStatus:
             playing=tuple(Playback.from_json(p) for p in data["playing"]),
             monitor=data.get("monitor", False),
             error=data.get("error"),
+        )
+
+
+# --- Effects (io.radium226.FakeWebcam) ------------------------------------------
+
+
+class Background(StrEnum):
+    NONE = "none"
+    BLUR = "blur"
+    IMAGE = "image"
+
+
+@dataclass(frozen=True)
+class Effects:
+    background: Background = Background.NONE
+    background_image: str | None = None
+    # How blurry the background is, 1 to 100.
+    blur: int = 25
+    mirror: bool = False
+    # A banner at the bottom ("Be right back").
+    text: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.background == Background.IMAGE and not self.background_image:
+            raise ValueError("An image background needs an image")
+        if not 1 <= self.blur <= 100:
+            raise ValueError("blur goes from 1 to 100")
+
+    def to_json(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "background": self.background.value,
+            "blur": self.blur,
+            "mirror": self.mirror,
+        }
+        if self.background_image is not None:
+            data["backgroundImage"] = self.background_image
+        if self.text:
+            data["text"] = self.text
+        return data
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Self:
+        return cls(
+            background=Background(data.get("background", "none")),
+            background_image=data.get("backgroundImage"),
+            blur=int(data.get("blur", 25)),
+            mirror=bool(data.get("mirror", False)),
+            text=data.get("text") or None,
         )

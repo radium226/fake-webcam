@@ -1,5 +1,6 @@
 """The small window opened from the tray: everything the daemon can do, one click away."""
 
+import dataclasses
 from functools import partial
 from pathlib import Path
 
@@ -16,13 +17,24 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLayout,
+    QLineEdit,
     QPushButton,
     QSlider,
     QVBoxLayout,
     QWidget,
 )
 
-from ..model import Camera, Microphone, MicrophoneStatus, Sound, Source, SourceKind, Status
+from ..model import (
+    Background,
+    Camera,
+    Effects,
+    Microphone,
+    MicrophoneStatus,
+    Sound,
+    Source,
+    SourceKind,
+    Status,
+)
 from .bridge import Bridge
 
 VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi);;All files (*)"
@@ -48,6 +60,7 @@ class Popup(QWidget):
         self._connection = QLabel()
         layout.addWidget(self._connection)
         layout.addWidget(self._build_webcam())
+        layout.addWidget(self._build_effects())
         layout.addWidget(self._build_microphone())
         layout.addWidget(self._build_soundboard())
 
@@ -122,6 +135,56 @@ class Popup(QWidget):
         self._camera_combo = QComboBox(toolTip="The real camera")
         self._camera_combo.activated.connect(self._pick_camera)
         layout.addWidget(self._camera_combo)
+        return box
+
+    def _build_effects(self) -> QGroupBox:
+        box = QGroupBox("Effects")
+        layout = QVBoxLayout(box)
+        row = QHBoxLayout()
+        self._backgrounds = QButtonGroup(self)
+        self._background_buttons: dict[Background, QPushButton] = {}
+        for background, text in [
+            (Background.NONE, "Real background"),
+            (Background.BLUR, "Blur"),
+            (Background.IMAGE, "Image…"),
+        ]:
+            button = QPushButton(text, checkable=True)
+            self._backgrounds.addButton(button)
+            self._background_buttons[background] = button
+            row.addWidget(button)
+        layout.addLayout(row)
+        self._background_buttons[Background.NONE].clicked.connect(
+            lambda: self._change_effects(background=Background.NONE)
+        )
+        self._background_buttons[Background.BLUR].clicked.connect(
+            lambda: self._change_effects(background=Background.BLUR)
+        )
+        self._background_buttons[Background.IMAGE].clicked.connect(self._pick_background)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Blur"))
+        self._blur = QSlider(Qt.Orientation.Horizontal, minimum=1, maximum=100, value=25)
+        self._blur.sliderReleased.connect(lambda: self._change_effects(blur=self._blur.value()))
+        row.addWidget(self._blur)
+        self._mirror = QCheckBox("Mirror")
+        self._mirror.clicked.connect(lambda checked: self._change_effects(mirror=checked))
+        row.addWidget(self._mirror)
+        layout.addLayout(row)
+
+        row = QHBoxLayout()
+        self._text = QLineEdit(placeholderText="Banner, e.g. Be right back")
+        self._text.returnPressed.connect(
+            lambda: self._change_effects(text=self._text.text().strip() or None)
+        )
+        row.addWidget(self._text)
+        clear = QPushButton("Clear")
+        clear.clicked.connect(lambda: self._change_effects(text=None))
+        row.addWidget(clear)
+        layout.addLayout(row)
+
+        self._effects_label = QLabel()
+        self._effects_label.setStyleSheet("color: gray")
+        layout.addWidget(self._effects_label)
         return box
 
     def _build_microphone(self) -> QGroupBox:
@@ -202,6 +265,22 @@ class Popup(QWidget):
         else:
             self._sync_source()
 
+    def _change_effects(self, **changes: object) -> None:
+        current = (self._webcam.effects if self._webcam else None) or Effects()
+        try:
+            effects = dataclasses.replace(current, **changes)  # type: ignore[arg-type]
+        except ValueError as e:
+            self.show_error(str(e))
+            return
+        self._effects_label.setText("Applying…")
+        self._bridge.do(lambda c: c.set_effects(effects))
+
+    def _pick_background(self) -> None:
+        if path := self._open("Background image", IMAGE_FILTER):
+            self._change_effects(background=Background.IMAGE, background_image=path)
+        elif self._webcam is not None and self._webcam.effects is not None:
+            self._background_buttons[self._webcam.effects.background].setChecked(True)
+
     def _pick_audio(self) -> None:
         if path := self._open("Play into the microphone", AUDIO_FILTER):
             replace, loop = self._replace.isChecked(), self._loop_audio.isChecked()
@@ -253,6 +332,18 @@ class Popup(QWidget):
         self._webcam_label.setText(text)
         self._sync_source()
         self._select(self._camera_combo, status.camera.path if status.camera else None)
+        effects = status.effects or Effects()
+        self._background_buttons[effects.background].setChecked(True)
+        if not self._blur.isSliderDown():
+            self._blur.setValue(effects.blur)
+        self._blur.setEnabled(effects.background == Background.BLUR)
+        self._mirror.setChecked(effects.mirror)
+        if not self._text.hasFocus():
+            self._text.setText(effects.text or "")
+        busy = effects.background != Background.NONE or effects.mirror or effects.text
+        self._effects_label.setText(
+            f"{status.frame_time:g} ms per frame, on {status.effects_device}" if busy else ""
+        )
 
     def _sync_source(self) -> None:
         if self._webcam is not None:

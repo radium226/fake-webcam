@@ -2,7 +2,6 @@
 
 import asyncio
 import subprocess
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import cv2
@@ -12,12 +11,6 @@ import pytest
 from radium226.fake_webcam.client import FakeWebcamClient
 from radium226.fake_webcam.model import Source, SourceKind
 from radium226.fake_webcam.varlink import VarlinkError
-
-
-@pytest.fixture
-async def client(daemon: Path) -> AsyncIterator[FakeWebcamClient]:
-    async with await FakeWebcamClient.connect(daemon) as client:
-        yield client
 
 
 @pytest.fixture

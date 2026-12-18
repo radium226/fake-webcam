@@ -12,8 +12,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import cv2
+
 from ..config import Config
-from ..model import Camera, Source, SourceKind, Status
+from ..effects.compositor import Compositor, MattingUnavailable
+from ..model import Camera, Effects, Source, SourceKind, Status
 from . import devices
 from .ffmpeg import FrameWriter, NullWriter
 from .frame import Frame, Size, placeholder, read_image
@@ -23,6 +26,8 @@ from .sources import Source as RunningSource
 log = logging.getLogger(__name__)
 
 PREVIEW = "preview"
+# The sources showing the person in front of the camera (where effects apply).
+PERSON_SOURCES = (SourceKind.CAMERA, SourceKind.FREEZE, SourceKind.LOOP)
 # Frames go nowhere (tests, benchmarks).
 NULL = "null"
 VIRTUAL_DEVICES = (PREVIEW, NULL)
@@ -61,6 +66,12 @@ class Pipeline:
         # Set once a frame has been written to the device (or the preview).
         self.first_frame = threading.Event()
         self._warning: str | None = None
+        # Effects on the frames (set by the daemon); None: frames as they are.
+        self.compositor: Compositor | None = None
+        # The last frame written, and the cross-fade from it to a new source.
+        self._last_output: Frame | None = None
+        self._fade_from: Frame | None = None
+        self._fade_start = 0.0
 
     # --- Control (any thread) ------------------------------------------------
 
@@ -84,7 +95,23 @@ class Pipeline:
                 consumers=len(self._readers),
                 error=self._error,
                 warning=self._warning,
+                effects=self.compositor.effects if self.compositor else Effects(),
+                effects_device=self._effects_device(),
+                frame_time=round(self.compositor.frame_time, 1) if self.compositor else 0.0,
             )
+
+    def _effects_device(self) -> str:
+        if self.compositor is None:
+            return "none"
+        matting = self.compositor.matting_device
+        return matting or self.compositor.compositing_device
+
+    def set_effects(self, effects: Effects) -> None:
+        """Raises MattingUnavailable, ValueError."""
+        if self.compositor is None:
+            raise MattingUnavailable("No effects in this daemon")
+        self.compositor.set_effects(effects)
+        self._on_change()
 
     def set_warning(self, warning: str | None) -> None:
         with self._lock:
@@ -111,8 +138,16 @@ class Pipeline:
         with self._lock:
             old, self._source, self._spec = self._source, source, spec
             self._error = None
+            self._start_fade()
         old.close()
         self._on_change()
+
+    def _start_fade(self) -> None:
+        """Under the lock: cross-fade from what's shown now to the next source."""
+        if self._config.transition > 0 and self._last_output is not None:
+            self._fade_from, self._fade_start = self._last_output, time.monotonic()
+        if self.compositor is not None:
+            self.compositor.reset()
 
     def _make_source(self, spec: Source) -> RunningSource:
         match spec.kind:
@@ -193,7 +228,20 @@ class Pipeline:
             if frame is None:
                 frame = self._last_frame if self._last_frame is not None else self._placeholder()
             self._last_frame = frame
+            person = self._spec.kind in PERSON_SOURCES
+            fade_from, fade_start = self._fade_from, self._fade_start
 
+        if active and self.compositor is not None:
+            frame = self.compositor.apply(frame, person=person)
+        if fade_from is not None:
+            progress = (now - fade_start) / self._config.transition
+            if progress >= 1:
+                with self._lock:
+                    self._fade_from = None
+            else:
+                frame = cv2.addWeighted(fade_from, 1 - progress, frame, progress, 0)
+        with self._lock:
+            self._last_output = frame
         self._write(frame)
         if changed:
             self._on_change()
@@ -221,6 +269,8 @@ class Pipeline:
     def _open_feed(self) -> bool:
         assert self._camera is not None
         log.info("Opening camera %s", self._camera.path)
+        if self.compositor is not None:
+            self.compositor.reset()
         self._feed = CameraFeed(
             self._camera.path,
             size=self._size,

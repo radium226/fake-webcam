@@ -14,7 +14,8 @@ from . import __version__, systemd
 from .audio import pulse
 from .audio.microphone import FakeMicrophone
 from .config import Config, Paths
-from .model import Source
+from .effects.compositor import Compositor, MattingUnavailable
+from .model import Effects, Source
 from .varlink import Interface, InvalidParameter, Server, ServiceInfo, VarlinkError
 from .video.pipeline import VIRTUAL_DEVICES, NothingToLoopError, Pipeline
 
@@ -61,9 +62,10 @@ class Notifier:
 
 
 class FakeWebcamService:
-    def __init__(self, pipeline: Pipeline, notifier: Notifier) -> None:
+    def __init__(self, pipeline: Pipeline, notifier: Notifier, effects_file: Path) -> None:
         self._pipeline = pipeline
         self._notifier = notifier
+        self._effects_file = effects_file
 
     def interface(self) -> Interface:
         return Interface(
@@ -75,6 +77,7 @@ class FakeWebcamService:
                 "Show": self.show,
                 "ListCameras": self.list_cameras,
                 "SetCamera": self.set_camera,
+                "SetEffects": self.set_effects,
             },
         )
 
@@ -99,6 +102,21 @@ class FakeWebcamService:
             raise VarlinkError(f"{WEBCAM}.NothingToLoop") from e
         except ValueError as e:  # e.g. an unreadable image
             raise InvalidParameter("source") from e
+        return {}
+
+    async def set_effects(self, parameters: dict[str, Any]) -> dict[str, Any]:
+        try:
+            effects = Effects.from_json(parameters["effects"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise InvalidParameter("effects") from e
+        try:
+            # Can download the segmentation model, the first time.
+            await asyncio.to_thread(self._pipeline.set_effects, effects)
+        except MattingUnavailable as e:
+            raise VarlinkError(f"{WEBCAM}.EffectsUnavailable", {"reason": str(e)}) from e
+        except ValueError as e:
+            raise VarlinkError(f"{WEBCAM}.FileNotFound", {"path": effects.background_image}) from e
+        save_effects(self._effects_file, effects)
         return {}
 
     async def list_cameras(self, _: dict[str, Any]) -> dict[str, Any]:
@@ -295,10 +313,29 @@ async def _check_visible(pipeline: Pipeline, device: str) -> None:
         await asyncio.sleep(CHECK_VISIBLE_EVERY)
 
 
+def save_effects(path: Path, effects: Effects) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(effects.to_json()))
+
+
+async def _restore_effects(pipeline: Pipeline, path: Path) -> None:
+    if not path.exists():
+        return
+    try:
+        effects = Effects.from_json(json.loads(path.read_text()))
+        await asyncio.to_thread(pipeline.set_effects, effects)
+    except (ValueError, MattingUnavailable) as e:
+        log.warning("Can't restore the effects: %s", e)
+
+
 async def run(config: Config, paths: Paths) -> None:
     loop = asyncio.get_running_loop()
     notifier = Notifier(loop)
     pipeline = Pipeline(config, on_change=notifier.changed)
+    pipeline.compositor = Compositor(
+        (config.width, config.height), paths.data_dir / "models", gpu=config.gpu
+    )
+    effects_file = paths.data_dir / "effects.json"
     microphone_service = FakeMicrophoneService(None, "Starting", notifier, config.sound_volume)
 
     server = Server(
@@ -309,7 +346,7 @@ async def run(config: Config, paths: Paths) -> None:
             url="https://git.sr.ht/~radium226/fake-webcam",
         ),
         [
-            FakeWebcamService(pipeline, notifier).interface(),
+            FakeWebcamService(pipeline, notifier, effects_file).interface(),
             microphone_service.interface(),
         ],
     )
@@ -333,6 +370,7 @@ async def run(config: Config, paths: Paths) -> None:
         log.warning("Nothing written to %s yet", config.device)
     systemd.notify("READY=1")
 
+    restoring = asyncio.create_task(_restore_effects(pipeline, effects_file))
     microphone, unavailable = await _start_microphone(config, paths, notifier)
     microphone_service.attach(microphone, unavailable)
     if microphone is not None:
@@ -347,6 +385,7 @@ async def run(config: Config, paths: Paths) -> None:
     log.info("Stopping")
     systemd.notify("STOPPING=1")
     serving.cancel()
+    restoring.cancel()
     if checking is not None:
         checking.cancel()
     await asyncio.to_thread(pipeline.stop)

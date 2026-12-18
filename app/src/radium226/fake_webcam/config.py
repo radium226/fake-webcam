@@ -56,6 +56,10 @@ class Config:
     hwaccel: str = "none"
     # How much of the camera we keep around for `show loop`.
     loop_max_seconds: float = 30.0
+    # Seconds of cross-fade when switching what the fake webcam shows (0: cut).
+    transition: float = 0.3
+    # Use the GPU (CUDA) for effects when there's one.
+    gpu: bool = True
     # Seconds without any app reading the fake webcam (or the fake microphone)
     # before we release the real camera (or microphone).
     release_after: float = 3.0

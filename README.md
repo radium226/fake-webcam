@@ -15,6 +15,7 @@ fake-webcam show loop -s 5            # the last 5 seconds of camera, back and f
 fake-webcam show freeze               # the current frame, frozen
 fake-webcam show video talk.mp4       # a video (its sound goes to the microphone)
 fake-webcam show camera               # back to the real camera
+fake-webcam effects --blur            # blur your background (--background IMG, --mirror, --text BRB)
 fake-webcam mic mute                  # close the real microphone
 fake-webcam play music.mp3 --replace  # music instead of your voice
 fake-webcam sound play airhorn        # the soundboard: ~/.local/share/fake-webcam/sounds/
@@ -44,7 +45,7 @@ The daemon speaks [Varlink](https://varlink.org/): `varlinkctl introspect unix:$
 Everything goes through [mise](https://mise.jdx.dev/): `mise tasks` lists what's available.
 
 ```sh
-mise run sync          # install dependencies
+mise run sync          # install dependencies (`mise run sync -- --extra gpu` for CUDA effects)
 mise run module:load   # load v4l2loopback (/dev/video10, "Fake Webcam")
 mise run dev           # daemon + tray, all state in .dev/ (asks for the camera)
 mise run arch:install  # build & install the Arch package

@@ -5,7 +5,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from .model import Camera, Microphone, MicrophoneStatus, Sound, Source, Status
+from .model import Camera, Effects, Microphone, MicrophoneStatus, Sound, Source, Status
 from .varlink import Client
 
 WEBCAM = "io.radium226.FakeWebcam"
@@ -98,6 +98,9 @@ class FakeWebcamClient:
     async def cameras(self) -> list[Camera]:
         reply = await self._client.call(f"{WEBCAM}.ListCameras")
         return [Camera.from_json(c) for c in reply["cameras"]]
+
+    async def set_effects(self, effects: Effects) -> None:
+        await self._client.call(f"{WEBCAM}.SetEffects", {"effects": effects.to_json()})
 
     async def set_camera(self, path: str) -> None:
         await self._client.call(f"{WEBCAM}.SetCamera", {"path": path})
