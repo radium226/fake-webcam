@@ -58,6 +58,10 @@ class Config:
     loop_max_seconds: float = 30.0
     # Seconds of cross-fade when switching what the fake webcam shows (0: cut).
     transition: float = 0.3
+    # Restart WirePlumber when it doesn't see the fake webcam as a camera (it
+    # cuts the sound for a second): for development, where the device is often
+    # created while WirePlumber runs. Otherwise, we only say how to fix it.
+    fix_wireplumber: bool = False
     # Use the GPU (CUDA) for effects when there's one.
     gpu: bool = True
     # Seconds without any app reading the fake webcam (or the fake microphone)

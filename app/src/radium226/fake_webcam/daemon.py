@@ -5,7 +5,8 @@ import contextlib
 import json
 import logging
 import signal
-from collections.abc import AsyncIterator, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -280,6 +281,7 @@ WIREPLUMBER_HINT = (
     "to it), so Firefox and others can't use it: run `systemctl --user restart wireplumber`"
 )
 CHECK_VISIBLE_EVERY = 10.0
+FIX_WIREPLUMBER_EVERY = 60.0
 
 
 async def _pipewire_cameras() -> set[str] | None:
@@ -301,16 +303,44 @@ async def _pipewire_cameras() -> set[str] | None:
     return paths
 
 
-async def _check_visible(pipeline: Pipeline, device: str) -> None:
-    """Warn when WirePlumber missed the fake webcam (see the systemd unit)."""
+async def restart_wireplumber() -> None:
+    process = await asyncio.create_subprocess_exec(
+        "systemctl", "--user", "restart", "wireplumber.service"
+    )
+    await process.wait()
+
+
+async def _check_visible(
+    pipeline: Pipeline,
+    device: str,
+    *,
+    fix: Callable[[], Awaitable[None]] | None = None,
+    cameras: Callable[[], Awaitable[set[str] | None]] = _pipewire_cameras,
+    every: float = CHECK_VISIBLE_EVERY,
+    fix_every: float = FIX_WIREPLUMBER_EVERY,
+) -> None:
+    """Warn when WirePlumber missed the fake webcam (see the systemd unit).
+
+    With `fix` (dev mode), restart WirePlumber instead: it looks again, and
+    now that we write to the device, sees a camera. At most every `fix_every`
+    seconds, in case that doesn't help.
+    """
+    last_fix = float("-inf")
     while True:
-        cameras = await _pipewire_cameras()
-        if cameras is not None:
-            visible = device in cameras
+        found = await cameras()
+        if found is not None:
+            visible = device in found
+            now = time.monotonic()
+            if not visible and fix is not None and now - last_fix >= fix_every:
+                log.info("PipeWire doesn't see %s as a camera: restarting WirePlumber", device)
+                last_fix = now
+                await fix()
+                await asyncio.sleep(min(every, 2.0))  # Give it time to look, then check.
+                continue
             if not visible:
                 log.warning(WIREPLUMBER_HINT.format(device=device))
             pipeline.set_warning(None if visible else WIREPLUMBER_HINT.format(device=device))
-        await asyncio.sleep(CHECK_VISIBLE_EVERY)
+        await asyncio.sleep(every)
 
 
 def save_effects(path: Path, effects: Effects) -> None:
@@ -379,7 +409,8 @@ async def run(config: Config, paths: Paths) -> None:
 
     checking = None
     if config.device not in VIRTUAL_DEVICES:
-        checking = asyncio.create_task(_check_visible(pipeline, config.device))
+        fix = restart_wireplumber if config.fix_wireplumber else None
+        checking = asyncio.create_task(_check_visible(pipeline, config.device, fix=fix))
 
     await stop.wait()
     log.info("Stopping")

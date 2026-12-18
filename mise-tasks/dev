@@ -5,6 +5,7 @@
 # Environment:
 #   FAKE_WEBCAM_CAMERA   the real camera (else `camera = ...` in .dev/config.toml, else we ask)
 #   FAKE_WEBCAM_DEVICE   where to write (default: /dev/video10 if it exists, else "preview")
+#   FAKE_WEBCAM_FIX_WIREPLUMBER  restart WirePlumber when needed (default: true)
 #   FAKE_WEBCAM_CLIENT   the client command (default: "tray"; e.g. "status --watch")
 set -euo pipefail
 
@@ -40,6 +41,10 @@ elif ! grep -qs '^[[:space:]]*camera[[:space:]]*=' "${FAKE_WEBCAM_HOME}/config.t
   fi
 fi
 echo "Using camera ${camera_args[1]:-from .dev/config.toml}, writing to ${device}"
+
+# The device is often created while WirePlumber runs: let the daemon restart
+# it when it misses the fake webcam (else Firefox, Meet... don't list it).
+export FAKE_WEBCAM_FIX_WIREPLUMBER="${FAKE_WEBCAM_FIX_WIREPLUMBER:-true}"
 
 rm -f "${FAKE_WEBCAM_HOME}/run/fake-webcam.sock"
 uv run fake-webcam -v daemon --device "${device}" "${camera_args[@]}" &

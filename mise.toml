@@ -52,7 +52,7 @@ run = "uv run fake-webcam"
 description = "Load v4l2loopback by hand, with the same options as the Arch package"
 run = [
   "sudo modprobe v4l2loopback devices=1 video_nr=10 card_label='Fake Webcam' exclusive_caps=1",
-  "echo 'Start `mise run dev` (it writes to /dev/video10), then `systemctl --user restart wireplumber`: WirePlumber only sees the device as a camera if something writes to it when it looks.'",
+  "echo '`mise run dev` restarts WirePlumber if needed: it only sees the device as a camera if something writes to it when it looks.'",
 ]
 
 [tasks."module:unload"]
