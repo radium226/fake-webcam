@@ -1,6 +1,5 @@
 """The tray app: an icon in the panel (waybar, KDE...), its menu, and the popup."""
 
-import logging
 import signal
 import sys
 
@@ -8,13 +7,14 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from .. import logs
 from ..config import Paths
 from ..model import MicrophoneStatus, Source, SourceKind, Status
 from .bridge import Bridge
 from .icons import Badge, State, icon
 from .popup import Popup
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 
 class Tray:
@@ -24,6 +24,7 @@ class Tray:
         self._connected = False
         self._webcam: Status | None = None
         self._microphone: MicrophoneStatus | str | None = None
+        self._shown: tuple[State, Badge] | None = None
 
         self._icon = QSystemTrayIcon(icon(State.DISCONNECTED))
         self._icon.setToolTip("Fake Webcam")
@@ -54,18 +55,21 @@ class Tray:
         return menu
 
     def start(self) -> None:
+        log.info("tray.starting", platform=QGuiApplication.platformName())
         self._bridge.start()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self._icon.show()
         else:
-            log.warning("No system tray (is waybar's tray module on?): showing the window")
+            log.warning("tray.unavailable", hint="is waybar's tray module on?", fallback="window")
             self._popup.toggle()
 
     def stop(self) -> None:
+        log.info("tray.stopping")
         self._icon.hide()
         self._bridge.stop()
 
     def _show(self, source: Source) -> None:
+        log.info("menu.show", **{k: v for k, v in source.to_json().items() if v is not None})
         self._bridge.do(lambda c: c.show(source))
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
@@ -76,6 +80,7 @@ class Tray:
             self._popup.toggle()
 
     def _on_failed(self, message: str) -> None:
+        log.warning("tray.notified", message=message, popup_open=self._popup.isVisible())
         if not self._popup.isVisible():
             self._icon.showMessage(
                 "Fake Webcam", message, QSystemTrayIcon.MessageIcon.Warning, 5000
@@ -119,6 +124,9 @@ class Tray:
                     + ("muted" if mic.muted else "on" if mic.microphone_open else "off")
                     + (f", {len(mic.playing)} playing" if mic.playing else "")
                 )
+        if (state, badge) != self._shown:
+            log.info("tray.icon", state=state.name.lower(), badge=badge.name.lower())
+            self._shown = (state, badge)
         self._icon.setIcon(icon(state, badge))
         self._icon.setToolTip("\n".join(tooltip))
 
@@ -139,6 +147,8 @@ def run(paths: Paths) -> int:
     ticker.timeout.connect(lambda: None)
     ticker.start()
     try:
-        return app.exec()
+        code = app.exec()
+        log.info("tray.exited", exit_code=code)
+        return code
     finally:
         tray.stop()

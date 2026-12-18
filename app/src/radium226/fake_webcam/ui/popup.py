@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import logs
 from ..model import (
     Background,
     Camera,
@@ -36,6 +37,8 @@ from ..model import (
     Status,
 )
 from .bridge import Bridge
+
+log = logs.get(__name__)
 
 VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi);;All files (*)"
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)"
@@ -274,10 +277,12 @@ class Popup(QWidget):
     # --- Actions -----------------------------------------------------------------
 
     def _show(self, source: Source) -> None:
+        log.info("ui.show", **{k: v for k, v in source.to_json().items() if v is not None})
         self._bridge.do(lambda c: c.show(source))
 
     def _open(self, title: str, filters: str) -> str | None:
         path, _ = QFileDialog.getOpenFileName(self, title, self._last_dir, filters)
+        log.debug("ui.file_picked", dialog=title, path=path or None)
         if path:
             self._last_dir = str(Path(path).parent)
         return path or None
@@ -299,8 +304,10 @@ class Popup(QWidget):
         try:
             effects = dataclasses.replace(current, **changes)  # type: ignore[arg-type]
         except ValueError as e:
+            log.warning("ui.effects.invalid", changes=changes, error=str(e))
             self.show_error(str(e))
             return
+        log.info("ui.effects", changes={k: str(v) for k, v in changes.items()})
         self._effects_label.setText("Applying…")
         self._bridge.do(lambda c: c.set_effects(effects))
 
@@ -317,20 +324,25 @@ class Popup(QWidget):
     def _pick_audio(self) -> None:
         if path := self._open("Play into the microphone", AUDIO_FILTER):
             replace, loop = self._replace.isChecked(), self._loop_audio.isChecked()
+            log.info("ui.play", path=path, loop=loop, replace=replace)
             self._bridge.do(lambda c: c.microphone.play(path, loop=loop, replace=replace))
 
     def _pick_camera(self, index: int) -> None:
         path = self._camera_combo.itemData(index)
+        log.info("ui.camera", path=path)
         self._bridge.do(lambda c: c.set_camera(path))
 
     def _pick_microphone(self, index: int) -> None:
         name = self._microphone_combo.itemData(index)
+        log.info("ui.microphone", name=name)
         self._bridge.do(lambda c: c.microphone.set_microphone(name))
 
     def _play_sound(self, name: str) -> None:
+        log.info("ui.sound", name=name)
         self._bridge.do(lambda c: c.microphone.play_sound(name))
 
     def show_error(self, message: str) -> None:
+        log.debug("ui.error_shown", message=message)
         self._error.setText(message)
         self._error.show()
         self._error_timer.start()

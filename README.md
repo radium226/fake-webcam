@@ -37,6 +37,18 @@ or `exec fake-webcam tray` in your sway config.
 
 The daemon speaks [Varlink](https://varlink.org/): `varlinkctl introspect unix:$XDG_RUNTIME_DIR/fake-webcam.sock`.
 
+### Logs
+
+The daemon and the tray log what they do, as events with values (`camera.opening
+path=/dev/video4`, `reader.opened process=firefox`, `microphone.listeners apps=[...]`,
+`pipeline.stats fps=30.0 frame_ms=38.2`...):
+
+```sh
+journalctl --user -fu fake-webcam                     # the daemon
+fake-webcam -vv daemon                                # with debug events (every call, ffmpeg command...)
+FAKE_WEBCAM_LOG_FORMAT=json fake-webcam daemon        # one JSON object per line (or --log-format json)
+```
+
 ## Layout
 
 * `app/`: the Python project (uv, src layout, namespace package `radium226.fake_webcam`)

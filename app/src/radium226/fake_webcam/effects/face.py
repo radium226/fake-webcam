@@ -7,7 +7,6 @@ it's pasted back with soft edges. The photo's identity (ArcFace) is computed
 once, when the photo is chosen.
 """
 
-import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,10 +14,11 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .. import logs
 from ..video.frame import Frame
 from . import models
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 # Where ArcFace expects the 5 landmarks, in a 112×112 crop (image left to right:
 # eye, eye, nose, mouth corner, mouth corner).
@@ -288,7 +288,12 @@ class InSwapper:
         if self._run(self._fast, crop, latent) is not None:
             self._session = self._fast
             return
-        log.warning("The fast face swap fails with this photo: using the full one (slower)")
+        log.warning(
+            "face_swap.fp16_overflow",
+            model=self.name,
+            fallback=models.INSWAPPER_FULL.name,
+            note="slower, only for this photo",
+        )
         # Not through the compositor's progress: rare, and only once.
         if self._full is None:
             path = models.ensure(self._models_dir, models.INSWAPPER_FULL)
@@ -387,6 +392,7 @@ class FaceSwap:
         return SWAPPERS[model](self._models_dir, gpu=self._gpu)
 
     def use(self, swapper: Swapper) -> None:
+        log.debug("face_swap.using", model=swapper.name, size=swapper.size, device=swapper.device)
         self._swapper = swapper
         self._mask = feather_mask(swapper.size)
         if self._photo is not None:
@@ -402,10 +408,22 @@ class FaceSwap:
         """Raises ValueError (unreadable), NoFaceError."""
         image = cv2.imread(str(Path(path).expanduser()), cv2.IMREAD_COLOR)
         if image is None:
+            log.warning("face_swap.photo.unreadable", path=path)
             raise ValueError(f"Can't read image {path}")
         landmarks = self._detector.largest(image)
         if landmarks is None:
+            log.warning(
+                "face_swap.photo.no_face", path=path, size=f"{image.shape[1]}x{image.shape[0]}"
+            )
             raise NoFaceError(path)
+        eyes = ordered(landmarks)[:2]
+        log.info(
+            "face_swap.photo.face",
+            path=path,
+            size=f"{image.shape[1]}x{image.shape[0]}",
+            eye_distance_px=round(float(np.linalg.norm(eyes[1] - eyes[0]))),
+            model=self.model,
+        )
         self._photo = (image, landmarks, self.embedding(image, landmarks))
         self._identity = self._identity_for(*self._photo)
         self.photo, self._failures = path, 0
@@ -445,11 +463,20 @@ class FaceSwap:
     def _track(self, found: np.ndarray | None) -> np.ndarray | None:
         if found is None:
             self._missed += 1
-            if self._missed > HOLD_FRAMES:
+            if self._missed > HOLD_FRAMES and self._landmarks is not None:
+                log.info("face_swap.face.lost", frame=self._frames, missed=self._missed)
                 self._landmarks = None
             return self._landmarks
         self._missed = 0
         if self._landmarks is None:
+            eyes = ordered(found)[:2]
+            log.info(
+                "face_swap.face.found",
+                frame=self._frames,
+                eye_distance_px=round(float(np.linalg.norm(eyes[1] - eyes[0]))),
+                parser=self.parser is not None,
+                mouth=self.mouth,
+            )
             self._landmarks = found
         else:
             self._landmarks = SMOOTHING * found + (1 - SMOOTHING) * self._landmarks
@@ -463,8 +490,15 @@ class FaceSwap:
         face, model_mask = swapper.run(crop, identity)
         if face is None:  # Rather the real face than broken pixels.
             self._failures += 1
-            if self._failures == 1:
-                log.warning("The face swap failed on a frame (NaN): showing it as it is")
+            # The first, then every 100th: not a line per frame.
+            if self._failures == 1 or self._failures % 100 == 0:
+                log.warning(
+                    "face_swap.frame.failed",
+                    reason="NaN",
+                    failures=self._failures,
+                    model=swapper.name,
+                    shown="the real face",
+                )
             return frame
         mask = self._mask
         parts = self.parser.parse(frame, landmarks, size, template) if self.parser else None

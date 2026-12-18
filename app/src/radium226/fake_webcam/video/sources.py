@@ -6,8 +6,11 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
+from .. import logs
 from .ffmpeg import FrameReader, has_audio, hwaccel_args, pulse_output
 from .frame import Frame, Size, decode_jpeg, encode_jpeg
+
+log = logs.get(__name__)
 
 
 class Source:
@@ -83,6 +86,13 @@ class VideoSource(Source):
         audio = []
         if audio_sink and has_audio(str(path)):
             audio = pulse_output(audio_sink, f"video {path.name}")
+        log.info(
+            "video.starting",
+            path=str(path),
+            once=once,
+            sound_to=audio_sink if audio else None,
+            hwaccel=hwaccel,
+        )
         self._reader = FrameReader(
             input_args, size, fps, self._on_frame, self._on_end, extra_outputs=audio
         )
@@ -92,6 +102,7 @@ class VideoSource(Source):
             self._latest = frame
 
     def _on_end(self, error: str | None) -> None:
+        log.info("video.ended", frames=self._reader.frames, error=error)
         self.error = error
         self.finished = True
 
@@ -135,6 +146,7 @@ class CameraFeed:
 
     def _start(self) -> FrameReader:
         input_args = [*hwaccel_args(self._hwaccel), "-f", "v4l2", *self._attempts[0]]
+        log.debug("camera.starting", path=self.device, asked=" ".join(self._attempts[0]) or "any")
         return FrameReader(
             [*input_args, "-i", self.device], self._size, self._fps, self._on_frame, self._on_end
         )
@@ -145,14 +157,24 @@ class CameraFeed:
 
     def _on_frame(self, frame: Frame) -> None:
         with self._lock:
-            self._latest = frame
+            first, self._latest = self._latest is None, frame
+        if first:
+            log.info("camera.first_frame", path=self.device, shape=list(frame.shape))
         self._recorder.add(frame)
 
     def _on_end(self, error: str | None) -> None:
         if self._reader.frames == 0 and len(self._attempts) > 1:
+            log.info(
+                "camera.retrying",
+                path=self.device,
+                failed_with=" ".join(self._attempts[0]),
+                error=error,
+                next=" ".join(self._attempts[1]) or "ffmpeg's choice",
+            )
             self._attempts.pop(0)
             self._reader = self._start()
             return
+        log.debug("camera.ended", path=self.device, frames=self._reader.frames, error=error)
         self._on_error(self, f"Camera {self.device} stopped: {error or 'end of stream'}")
 
     def latest(self) -> Frame | None:
@@ -188,4 +210,6 @@ class Recorder:
 
     def clear(self) -> None:
         with self._lock:
+            dropped = len(self._frames)
             self._frames.clear()
+        log.debug("recorder.cleared", frames=dropped)

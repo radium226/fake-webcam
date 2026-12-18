@@ -4,7 +4,6 @@ The blend of person and background runs on the GPU with CuPy when it can,
 else with NumPy: CuPy has NumPy's API, so it's the same code (`xp`).
 """
 
-import logging
 import threading
 import time
 from collections.abc import Callable
@@ -14,6 +13,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .. import logs
 from ..model import Background, Effects
 from ..video.frame import Frame, Size
 from . import models
@@ -21,7 +21,7 @@ from .face import SWAPPERS, FaceParser, FaceSwap, NoFaceError
 from .matting import Matting
 from .models import EffectsUnavailable
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 
 def _array_module(gpu: bool) -> tuple[Any, str]:
@@ -33,9 +33,10 @@ def _array_module(gpu: bool) -> tuple[Any, str]:
             # (which needs NVRTC), as the blend does.
             probe = cupy.zeros((2, 2, 3), cupy.float32) * cupy.ones((2, 2, 1), cupy.float32)
             (probe * 0.5 + 1).astype(cupy.uint8).get()
+            log.info("compositing.device", device="cuda", cupy=cupy.__version__)
             return cupy, "cuda"
         except Exception as e:  # ImportError, CUDA errors...
-            log.info("No GPU compositing (%s): using the CPU", e)
+            log.info("compositing.device", device="cpu", reason=repr(e))
     return np, "cpu"
 
 
@@ -123,11 +124,17 @@ class Compositor:
             self.loading = what
             self.on_change()
 
+    def _step(self, what: str, event: str, **values: Any) -> Any:
+        """Show `what` as loading, and log `event` with how long the step took."""
+        self._loading(what)
+        return logs.timed(log, event, **values)
+
     def _download(self, *needed: models.Model) -> None:
         for model in needed:
             if (self._models_dir / model.name).exists():
                 continue
             label = f"Downloading {model.name}"
+            log.info("model.missing", model=model.name, megabytes=model.megabytes)
             self._loading(f"{label}…")
             models.ensure(
                 self._models_dir,
@@ -143,15 +150,22 @@ class Compositor:
             return
         try:
             self._download(models.BISENET)
-            self._loading("Loading the face finder…")
-            parser = FaceParser(self._models_dir, gpu=self._gpu)
+            with self._step("Loading the face finder…", "face_parser.loaded"):
+                parser = FaceParser(self._models_dir, gpu=self._gpu)
         except EffectsUnavailable as e:
-            log.warning("No face finder (%s): a square face, an ellipse mouth", e)
+            log.warning(
+                "face_parser.unavailable", reason=str(e), fallback="square face, ellipse mouth"
+            )
             return
         if parser.device != "cuda":  # 170 ms per frame: too slow.
-            log.warning("No GPU for the face finder: a square face, an ellipse mouth")
+            log.warning(
+                "face_parser.unused",
+                device=parser.device,
+                reason="too slow without a GPU",
+                fallback="square face, ellipse mouth",
+            )
             return
-        log.info("Face finder on %s", parser.device)
+        log.info("face_parser.device", device=parser.device)
         with self._lock:
             face_swap.parser = parser
 
@@ -161,33 +175,53 @@ class Compositor:
             assert effects.background_image is not None
             raw = cv2.imread(str(Path(effects.background_image).expanduser()), cv2.IMREAD_COLOR)
             if raw is None:
+                log.warning("background.unreadable", path=effects.background_image)
                 raise ValueError(f"Can't read image {effects.background_image}")
             image = cover(raw, self._size)
+            log.info(
+                "background.loaded",
+                path=effects.background_image,
+                original=f"{raw.shape[1]}x{raw.shape[0]}",
+            )
         if effects.background != Background.NONE and self._matting is None:
             self._download(models.RVM)
-            self._loading("Loading the segmentation…")
-            self._matting = Matting(self._models_dir, gpu=self._gpu)
-            log.info("Segmentation on %s, compositing on %s", self._matting.device,
-                     self.compositing_device)  # fmt: skip
+            with self._step("Loading the segmentation…", "matting.loaded"):
+                self._matting = Matting(self._models_dir, gpu=self._gpu)
+            log.info(
+                "matting.device",
+                device=self._matting.device,
+                compositing=self.compositing_device,
+            )
         if effects.face is not None:
             swapper = SWAPPERS[effects.face_model]
             if self._face_swap is None:
                 self._download(models.YUNET, models.ARCFACE, *swapper.needs)
-                self._loading("Loading the face swap…")
-                self._face_swap = FaceSwap(
-                    self._models_dir, gpu=self._gpu, model=effects.face_model
+                with self._step(
+                    "Loading the face swap…", "face_swap.loaded", model=effects.face_model
+                ):
+                    self._face_swap = FaceSwap(
+                        self._models_dir, gpu=self._gpu, model=effects.face_model
+                    )
+                log.info(
+                    "face_swap.device", model=effects.face_model, device=self._face_swap.device
                 )
-                log.info("Face swap (%s) on %s", effects.face_model, self._face_swap.device)
             elif self._face_swap.model != effects.face_model:
+                log.info("face_swap.switching", old=self._face_swap.model, new=effects.face_model)
                 self._download(*swapper.needs)
-                self._loading("Loading the face swap…")
-                loaded = self._face_swap.load(effects.face_model)
+                with self._step(
+                    "Loading the face swap…", "face_swap.loaded", model=effects.face_model
+                ):
+                    loaded = self._face_swap.load(effects.face_model)
                 with self._lock:
                     self._face_swap.use(loaded)
-                log.info("Face swap now %s, on %s", effects.face_model, loaded.device)
+                log.info("face_swap.device", model=effects.face_model, device=loaded.device)
             if self._face_swap.photo != effects.face:
-                self._loading("Reading the face in the photo…")
-                with self._lock:  # Not while a frame is being swapped.
+                with (
+                    self._step(
+                        "Reading the face in the photo…", "face_swap.photo.read", path=effects.face
+                    ),
+                    self._lock,  # Not while a frame is being swapped.
+                ):
                     self._face_swap.set_photo(effects.face)
         if effects.face is not None and self._face_swap is not None:
             self._load_parser(self._face_swap)
@@ -198,6 +232,7 @@ class Compositor:
 
     def reset(self) -> None:
         """A cut (new source, camera reopened): matting starts afresh."""
+        log.debug("effects.reset")
         if self._matting is not None:
             self._matting.reset()
         if self._face_swap is not None:

@@ -2,8 +2,14 @@
 
 import asyncio
 import json
+import shlex
+import time
 from dataclasses import dataclass
 from typing import Any
+
+from .. import logs
+
+log = logs.get(__name__)
 
 
 class PulseError(Exception):
@@ -14,9 +20,16 @@ async def pactl(*args: str) -> str:
     process = await asyncio.create_subprocess_exec(
         "pactl", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
+    started = time.monotonic()
     stdout, stderr = await process.communicate()
+    ms = round((time.monotonic() - started) * 1000, 1)
     if process.returncode != 0:
-        raise PulseError(f"pactl {' '.join(args)}: {stderr.decode().strip()}")
+        error = stderr.decode().strip()
+        log.debug("pactl.failed", command=shlex.join(args), error=error, ms=ms)
+        raise PulseError(f"pactl {' '.join(args)}: {error}")
+    # Polling runs some every second: only with -vv... and even then, not the lists.
+    if args[0] != "--format=json" and args[:2] != ("list", "short"):
+        log.debug("pactl", command=shlex.join(args), ms=ms)
     return stdout.decode()
 
 
@@ -87,11 +100,14 @@ async def modules() -> list[Module]:
 
 
 async def load_module(name: str, *args: str) -> int:
-    return int((await pactl("load-module", name, *args)).strip())
+    index = int((await pactl("load-module", name, *args)).strip())
+    log.info("pulse.module.loaded", module=name, index=index, arguments=" ".join(args))
+    return index
 
 
 async def unload_module(index: int) -> None:
     await pactl("unload-module", str(index))
+    log.info("pulse.module.unloaded", index=index)
 
 
 async def set_sink_input_volume(index: int, volume: float) -> None:

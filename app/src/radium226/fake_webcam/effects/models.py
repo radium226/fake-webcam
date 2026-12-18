@@ -1,7 +1,6 @@
 """The models effects need: downloaded on first use, checked, and run with ONNX Runtime."""
 
 import hashlib
-import logging
 import os
 import tempfile
 import time
@@ -11,7 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-log = logging.getLogger(__name__)
+from .. import logs
+
+log = logs.get(__name__)
 
 
 class EffectsUnavailable(Exception):
@@ -98,24 +99,50 @@ def ensure(
     """
     path = models_dir / model.name
     if path.exists():
+        log.debug("model.found", model=model.name, path=str(path))
         return path
     models_dir.mkdir(parents=True, exist_ok=True)
     _remove_stale_parts(models_dir)
-    log.info("Downloading %s (%d MB)", model.url, model.megabytes)
+    log.info("model.downloading", model=model.name, url=model.url, megabytes=model.megabytes)
     fd, temporary = tempfile.mkstemp(dir=models_dir, suffix=".part")
     digest = hashlib.sha256()
+    started = time.monotonic()
     try:
         with os.fdopen(fd, "wb") as f, urllib.request.urlopen(model.url, timeout=60) as response:
-            done = 0
+            done, reported = 0, 0
             while chunk := response.read(1 << 20):
                 digest.update(chunk)
                 f.write(chunk)
                 done += len(chunk)
                 progress(done)
+                # In the logs: every 10%.
+                if model.megabytes and done >> 20 >= reported + model.megabytes / 10:
+                    reported = done >> 20
+                    seconds = time.monotonic() - started
+                    log.info(
+                        "model.download.progress",
+                        model=model.name,
+                        megabytes=reported,
+                        of=model.megabytes,
+                        mb_per_s=round(reported / seconds, 2) if seconds > 0 else None,
+                    )
         if digest.hexdigest() != model.sha256:
+            log.error(
+                "model.corrupted",
+                model=model.name,
+                sha256=digest.hexdigest(),
+                expected=model.sha256,
+            )
             raise EffectsUnavailable(f"The downloaded {model.name} is corrupted")
         os.replace(temporary, path)
+        log.info(
+            "model.downloaded",
+            model=model.name,
+            megabytes=round(done / (1 << 20), 1),
+            seconds=round(time.monotonic() - started, 1),
+        )
     except OSError as e:
+        log.warning("model.download.failed", model=model.name, error=str(e))
         raise EffectsUnavailable(f"Can't download {model.name}: {e}") from e
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -133,6 +160,7 @@ def _remove_stale_parts(models_dir: Path) -> None:
         try:
             if now - part.stat().st_mtime > STALE_AFTER:
                 part.unlink()
+                log.info("model.stale_part.removed", path=str(part))
         except FileNotFoundError:
             pass
 
@@ -154,7 +182,17 @@ def session(path: Path, *, gpu: bool) -> Any:
         providers.insert(0, ("CUDAExecutionProvider", cuda))
     options = ort.SessionOptions()
     options.log_severity_level = 3
-    return ort.InferenceSession(str(path), options, providers=providers)
+    started = time.monotonic()
+    loaded = ort.InferenceSession(str(path), options, providers=providers)
+    log.info(
+        "onnx.session",
+        model=path.name,
+        device=device(loaded),
+        asked_gpu=gpu,
+        available=ort.get_available_providers(),
+        ms=round((time.monotonic() - started) * 1000),
+    )
+    return loaded
 
 
 def device(session: Any) -> str:

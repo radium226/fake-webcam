@@ -5,7 +5,6 @@ camera only runs while the current source needs it *and* some app is reading
 the fake webcam: when nobody watches, we tick slowly and keep the camera off.
 """
 
-import logging
 import os
 import threading
 import time
@@ -14,6 +13,7 @@ from pathlib import Path
 
 import cv2
 
+from .. import logs
 from ..config import Config
 from ..effects.compositor import Compositor, EffectsUnavailable
 from ..model import Camera, Effects, Source, SourceKind, Status
@@ -23,7 +23,7 @@ from .frame import Frame, Size, placeholder, read_image
 from .sources import CameraFeed, CameraSource, LoopSource, Recorder, StillSource, VideoSource
 from .sources import Source as RunningSource
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 PREVIEW = "preview"
 # The sources showing the person in front of the camera (where effects apply).
@@ -35,6 +35,19 @@ VIRTUAL_DEVICES = (PREVIEW, NULL)
 IDLE_FPS = 2
 # How often we look for apps reading the fake webcam (it scans /proc).
 READERS_EVERY = 1.0
+# How often the pipeline reports its frame rate, while someone watches.
+STATS_EVERY = 60.0
+
+
+def process_name(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/comm").read_text().strip()
+    except OSError:
+        return "?"
+
+
+def _describe(spec: Source) -> dict[str, object]:
+    return {k: v for k, v in spec.to_json().items() if v not in (None, False)}
 
 
 class NothingToLoopError(Exception):
@@ -72,15 +85,32 @@ class Pipeline:
         self._last_output: Frame | None = None
         self._fade_from: Frame | None = None
         self._fade_start = 0.0
+        # Frame rate and timing, reported every STATS_EVERY.
+        self._was_active: bool | None = None
+        self._stats_since = time.monotonic()
+        self._stats_ticks = 0
+        self._stats_late = 0
+        self._stats_busy = 0.0
+        self._stats_worst = 0.0
 
     # --- Control (any thread) ------------------------------------------------
 
     def start(self) -> None:
+        log.info(
+            "pipeline.starting",
+            device=self._config.device,
+            size=f"{self._size[0]}x{self._size[1]}",
+            fps=self._config.fps,
+            camera=self._camera.path if self._camera else None,
+            camera_name=self._camera.name if self._camera else None,
+        )
         self._thread.start()
 
     def stop(self) -> None:
         self._stopping.set()
         self._thread.join(timeout=5)
+        if self._thread.is_alive():
+            log.warning("pipeline.stop.timeout", waited_s=5)
 
     def status(self) -> Status:
         with self._lock:
@@ -110,22 +140,32 @@ class Pipeline:
         """Raises EffectsUnavailable, ValueError."""
         if self.compositor is None:
             raise EffectsUnavailable("No effects in this daemon")
-        self.compositor.set_effects(effects)
+        log.info("effects.setting", **effects.to_json())
+        with logs.timed(log, "effects.set"):
+            self.compositor.set_effects(effects)
         self._on_change()
 
     def set_warning(self, warning: str | None) -> None:
         with self._lock:
             changed, self._warning = warning != self._warning, warning
         if changed:
+            if warning:
+                log.warning("pipeline.warning", warning=warning)
+            else:
+                log.info("pipeline.warning.cleared")
             self._on_change()
 
     def cameras(self) -> list[Camera]:
-        return [Camera(d.path, d.name) for d in devices.list_cameras()]
+        cameras = [Camera(d.path, d.name) for d in devices.list_cameras()]
+        log.debug("cameras.listed", cameras={c.path: c.name for c in cameras})
+        return cameras
 
     def set_camera(self, path: str) -> None:
         camera = next((c for c in self.cameras() if c.path == path), None)
         if camera is None:
+            log.warning("camera.not_found", path=path)
             raise LookupError(path)
+        log.info("camera.selected", path=camera.path, name=camera.name)
         with self._lock:
             self._camera = camera
             self._error = None
@@ -134,9 +174,16 @@ class Pipeline:
         self._on_change()
 
     def show(self, spec: Source) -> None:
-        source = self._make_source(spec)
+        with logs.timed(log, "source.prepared", **_describe(spec)):
+            source = self._make_source(spec)
         with self._lock:
             old, self._source, self._spec = self._source, source, spec
+            log.info(
+                "source.shown",
+                previous=self._kind_of(old),
+                fade_s=self._config.transition if self._last_output is not None else 0,
+                **_describe(spec),
+            )
             self._error = None
             self._start_fade()
         old.close()
@@ -148,6 +195,10 @@ class Pipeline:
             self._fade_from, self._fade_start = self._last_output, time.monotonic()
         if self.compositor is not None:
             self.compositor.reset()
+
+    @staticmethod
+    def _kind_of(source: RunningSource) -> str:
+        return type(source).__name__.removesuffix("Source").lower()
 
     def _make_source(self, spec: Source) -> RunningSource:
         match spec.kind:
@@ -162,6 +213,7 @@ class Pipeline:
                 recording = self._recorder.last(seconds)
                 if not recording:
                     raise NothingToLoopError("No camera recorded yet")
+                log.debug("loop.recorded", asked_s=seconds, frames=len(recording))
                 return LoopSource(recording)
             case SourceKind.IMAGE:
                 assert spec.path is not None
@@ -180,19 +232,26 @@ class Pipeline:
     # --- The loop (pipeline thread) -----------------------------------------
 
     def _run(self) -> None:
+        log.debug("pipeline.thread.started")
         try:
             next_tick = time.monotonic()
             while not self._stopping.is_set():
+                started = time.monotonic()
                 active = self._tick()
+                self._count(active, started, time.monotonic() - started)
                 next_tick += 1 / (self._config.fps if active else IDLE_FPS)
                 delay = next_tick - time.monotonic()
+                if delay < 0:
+                    self._stats_late += 1
                 if delay < -1:  # Way behind (suspend, debugger): don't catch up.
+                    log.warning("pipeline.behind", behind_s=round(-delay, 2))
                     next_tick = time.monotonic()
                 self._stopping.wait(max(0.0, delay))
         except Exception:
-            log.exception("The pipeline crashed")
+            log.exception("pipeline.crashed")
             raise
         finally:
+            log.debug("pipeline.thread.stopping")
             with self._lock:
                 self._source.close()
                 self._close_feed()
@@ -211,6 +270,9 @@ class Pipeline:
             if source.finished:
                 if source.error:
                     self._error = source.error
+                    log.warning("source.failed", source=self._kind_of(source), error=source.error)
+                else:
+                    log.info("source.finished", source=self._kind_of(source), back_to="camera")
                 source.close()
                 self._source, self._spec = CameraSource(), Source(SourceKind.CAMERA)
                 source = self._source
@@ -247,6 +309,47 @@ class Pipeline:
             self._on_change()
         return active
 
+    def _count(self, active: bool, now: float, busy: float) -> None:
+        """Frame rate and timing: logged when watching starts or stops, and every minute."""
+        if active != self._was_active:
+            if self._was_active is not None:
+                self._report(now)
+            log.info(
+                "pipeline.active" if active else "pipeline.idle",
+                fps=self._config.fps if active else IDLE_FPS,
+                readers=len(self._readers),
+            )
+            self._was_active = active
+            self._reset_stats(now)
+        self._stats_ticks += 1
+        self._stats_busy += busy
+        self._stats_worst = max(self._stats_worst, busy)
+        if active and now - self._stats_since >= STATS_EVERY:
+            self._report(now)
+            self._reset_stats(now)
+
+    def _report(self, now: float) -> None:
+        seconds = now - self._stats_since
+        if not self._stats_ticks or seconds <= 0:
+            return
+        compositor = self.compositor
+        log.info(
+            "pipeline.stats",
+            seconds=round(seconds),
+            fps=round(self._stats_ticks / seconds, 1),
+            target_fps=self._config.fps if self._was_active else IDLE_FPS,
+            frame_ms=round(self._stats_busy / self._stats_ticks * 1000, 1),
+            worst_ms=round(self._stats_worst * 1000, 1),
+            late=self._stats_late,
+            effects_ms=round(compositor.frame_time, 1) if compositor else None,
+            source=self._spec.kind.value,
+            camera_open=self._feed is not None,
+        )
+
+    def _reset_stats(self, now: float) -> None:
+        self._stats_since, self._stats_ticks, self._stats_late = now, 0, 0
+        self._stats_busy = self._stats_worst = 0.0
+
     def _active(self, now: float) -> bool:
         if self._config.device in VIRTUAL_DEVICES:
             return True
@@ -263,12 +366,28 @@ class Pipeline:
         if readers:
             self._last_read_seen = now
         changed = readers != self._readers
+        if changed:
+            for pid in sorted(readers - self._readers):
+                log.info(
+                    "reader.opened", device=self._config.device, pid=pid, process=process_name(pid)
+                )
+            for pid in sorted(self._readers - readers):
+                log.info("reader.closed", device=self._config.device, pid=pid)
+            log.debug("readers", count=len(readers), pids=sorted(readers))
         self._readers = readers
         return changed
 
     def _open_feed(self) -> bool:
         assert self._camera is not None
-        log.info("Opening camera %s", self._camera.path)
+        log.info(
+            "camera.opening",
+            path=self._camera.path,
+            name=self._camera.name,
+            size=f"{self._size[0]}x{self._size[1]}",
+            fps=self._config.fps,
+            hwaccel=self._config.hwaccel,
+            source=self._spec.kind.value,
+        )
         if self.compositor is not None:
             self.compositor.reset()
         self._feed = CameraFeed(
@@ -283,12 +402,12 @@ class Pipeline:
 
     def _close_feed(self) -> None:
         if self._feed is not None:
-            log.info("Closing camera %s", self._feed.device)
+            log.info("camera.closing", path=self._feed.device)
             self._feed.close()
             self._feed = None
 
     def _on_feed_error(self, feed: CameraFeed, error: str) -> None:
-        log.warning("%s", error)
+        log.warning("camera.failed", path=feed.device, error=error)
         with self._lock:
             if feed is not self._feed:
                 return  # A feed we already closed.
@@ -301,13 +420,19 @@ class Pipeline:
 
     def _write(self, frame: Frame) -> None:
         if self._writer is not None and not self._writer.alive:
-            log.warning("The video sink exited, restarting it")
+            log.warning("writer.exited", device=self._config.device, fix="restarting it")
             self._writer = None
-        writer = self._writer = self._writer or self._make_writer()
+        if self._writer is None:
+            self._writer = self._make_writer()
+            log.info("writer.started", device=self._config.device, kind=type(self._writer).__name__)
+        writer = self._writer
         try:
             writer.write(frame)
+            if not self.first_frame.is_set():
+                log.info("writer.first_frame", device=self._config.device)
             self.first_frame.set()
         except BrokenPipeError:
+            log.warning("writer.broken_pipe", device=self._config.device)
             self._writer = None
 
     def _make_writer(self) -> FrameWriter | NullWriter:
@@ -325,8 +450,17 @@ class Pipeline:
     def _pick_camera(self, path: str) -> Camera | None:
         cameras = self.cameras()
         if path:
-            return next((c for c in cameras if c.path == path), Camera(path, path))
-        return cameras[0] if cameras else None
+            camera = next((c for c in cameras if c.path == path), None)
+            if camera is None:
+                log.warning("camera.configured.missing", path=path, found=[c.path for c in cameras])
+                camera = Camera(path, path)
+        else:
+            camera = cameras[0] if cameras else None
+            if camera is None:
+                log.warning("camera.none")
+        if camera is not None:
+            log.info("camera.picked", path=camera.path, name=camera.name, configured=bool(path))
+        return camera
 
 
 def _existing(path: str) -> Path:

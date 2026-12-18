@@ -6,7 +6,7 @@ from pathlib import Path
 
 import click
 
-from . import __version__
+from . import __version__, logs
 from .client import FakeWebcamClient
 from .config import Config, Paths
 from .model import Background, Effects, MicrophoneStatus, Source, SourceKind, Status
@@ -84,10 +84,21 @@ def _format(status: Status) -> str:
 @click.group()
 @click.version_option(__version__, prog_name="fake-webcam")
 @click.option("-v", "--verbose", count=True, help="More logs (-vv for debug).")
-def main(verbose: int) -> None:
+@click.option(
+    "--log-format",
+    type=click.Choice(logs.FORMATS),
+    default="console",
+    envvar="FAKE_WEBCAM_LOG_FORMAT",
+    show_default=True,
+    help="How logs look: for people, or for machines (one JSON object per line).",
+)
+@click.pass_context
+def main(context: click.Context, verbose: int, log_format: str) -> None:
     """Fake webcam & fake microphone for video calls."""
     level = [logging.WARNING, logging.INFO, logging.DEBUG][min(verbose, 2)]
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if context.invoked_subcommand in ("daemon", "tray"):  # Services: say what they do.
+        level = min(level, logging.INFO)
+    logs.configure(level, format=log_format)
 
 
 @main.command()
@@ -98,8 +109,6 @@ def daemon(device: str | None, camera: str | None, hwaccel: str | None) -> None:
     """Run the daemon (systemd starts it for you)."""
     from . import daemon as daemon_module
 
-    if logging.getLogger().level > logging.INFO:
-        logging.getLogger().setLevel(logging.INFO)
     paths = _paths()
     config = Config.load(paths.config_file).override(device=device, camera=camera, hwaccel=hwaccel)
     asyncio.run(daemon_module.run(config, paths))

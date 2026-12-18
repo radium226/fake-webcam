@@ -2,8 +2,9 @@
 
 import asyncio
 import contextlib
+import dataclasses
 import json
-import logging
+import os
 import signal
 import threading
 import time
@@ -12,7 +13,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from . import __version__, systemd
+from . import __version__, logs, systemd
 from .audio import pulse
 from .audio.microphone import FakeMicrophone
 from .config import Config, Paths
@@ -21,7 +22,7 @@ from .model import Effects, Source
 from .varlink import Interface, InvalidParameter, Server, ServiceInfo, VarlinkError
 from .video.pipeline import VIRTUAL_DEVICES, NothingToLoopError, Pipeline
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 WEBCAM = "io.radium226.FakeWebcam"
 MICROPHONE = "io.radium226.FakeMicrophone"
@@ -49,6 +50,7 @@ class Notifier:
 
     async def watch(self, status: Callable[[], dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
         """`status()` now, then again each time it changes."""
+        log.debug("watch.started", watchers=len(self._queues) + 1)
         queue: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
         self._queues.add(queue)
         try:
@@ -61,6 +63,7 @@ class Notifier:
                 await queue.get()
         finally:
             self._queues.discard(queue)
+            log.debug("watch.ended", watchers=len(self._queues))
 
 
 class FakeWebcamService:
@@ -123,6 +126,7 @@ class FakeWebcamService:
             path = next((p for p in unreadable if p and not Path(p).expanduser().is_file()), None)
             raise VarlinkError(f"{WEBCAM}.FileNotFound", {"path": path or str(e)}) from e
         save_effects(self._effects_file, effects)
+        log.info("effects.saved", path=str(self._effects_file))
         return {}
 
     async def list_cameras(self, _: dict[str, Any]) -> dict[str, Any]:
@@ -273,9 +277,10 @@ async def _start_microphone(
         on_change=notifier.changed,
     )
     try:
-        await microphone.start()
+        with logs.timed(log, "microphone.started", name=config.audio_name):
+            await microphone.start()
     except (pulse.PulseError, OSError, LookupError) as e:
-        log.warning("No fake microphone: %s", e)
+        log.warning("microphone.unavailable", reason=str(e))
         await microphone.stop()
         return None, str(e)
     return microphone, ""
@@ -296,6 +301,7 @@ async def _pipewire_cameras() -> set[str] | None:
             "pw-dump", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
         )
     except FileNotFoundError:
+        log.debug("pipewire.check.skipped", reason="no pw-dump")
         return None
     stdout, _ = await process.communicate()
     if process.returncode != 0:
@@ -312,7 +318,10 @@ async def restart_wireplumber() -> None:
     process = await asyncio.create_subprocess_exec(
         "systemctl", "--user", "restart", "wireplumber.service"
     )
-    await process.wait()
+    with logs.timed(log, "wireplumber.restarted"):
+        code = await process.wait()
+    if code != 0:
+        log.warning("wireplumber.restart.failed", exit_code=code)
 
 
 async def _check_visible(
@@ -335,15 +344,15 @@ async def _check_visible(
         found = await cameras()
         if found is not None:
             visible = device in found
+            log.debug("pipewire.cameras", visible=visible, cameras=sorted(found))
             now = time.monotonic()
             if not visible and fix is not None and now - last_fix >= fix_every:
-                log.info("PipeWire doesn't see %s as a camera: restarting WirePlumber", device)
+                log.info("pipewire.camera.missing", device=device, fix="restarting wireplumber")
                 last_fix = now
                 await fix()
                 await asyncio.sleep(min(every, 2.0))  # Give it time to look, then check.
                 continue
-            if not visible:
-                log.warning(WIREPLUMBER_HINT.format(device=device))
+            # Logged by the pipeline when the warning comes or goes, not every check.
             pipeline.set_warning(None if visible else WIREPLUMBER_HINT.format(device=device))
         await asyncio.sleep(every)
 
@@ -388,15 +397,26 @@ def save_effects(path: Path, effects: Effects) -> None:
 
 async def _restore_effects(pipeline: Pipeline, path: Path) -> None:
     if not path.exists():
+        log.debug("effects.restore.skipped", reason="none saved")
         return
     try:
         effects = Effects.from_json(json.loads(path.read_text()))
-        await off_loop(pipeline.set_effects, effects)
+        log.info("effects.restoring", **effects.to_json())
+        with logs.timed(log, "effects.restored"):
+            await off_loop(pipeline.set_effects, effects)
     except (ValueError, EffectsUnavailable) as e:
-        log.warning("Can't restore the effects: %s", e)
+        log.warning("effects.restore.failed", reason=str(e))
 
 
 async def run(config: Config, paths: Paths) -> None:
+    started = time.monotonic()
+    log.info(
+        "daemon.starting",
+        version=__version__,
+        pid=os.getpid(),
+        config=str(paths.config_file),
+        **{k: v for k, v in dataclasses.asdict(config).items() if v not in ("", None)},
+    )
     loop = asyncio.get_running_loop()
     notifier = Notifier(loop)
     pipeline = Pipeline(config, on_change=notifier.changed)
@@ -423,21 +443,21 @@ async def run(config: Config, paths: Paths) -> None:
     sock = systemd.listen_socket()
     if sock is None:
         sock = systemd.bind_socket(paths.socket)
-        log.info("Listening on %s", paths.socket)
+        log.info("socket.bound", path=str(paths.socket))
     else:
-        log.info("Listening on the socket passed by systemd")
+        log.info("socket.inherited", source="systemd")
 
     pipeline.start()
     serving = asyncio.create_task(server.serve(sock))
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    log.info("Writing to %s (%dx%d@%d)", config.device, config.width, config.height, config.fps)
     # Ready once the device has a writer: WirePlumber (ordered after us) then
     # sees a camera, not an output-only device.
     if not await asyncio.to_thread(pipeline.first_frame.wait, 5):
-        log.warning("Nothing written to %s yet", config.device)
+        log.warning("device.no_frame_yet", device=config.device, waited_s=5)
     systemd.notify("READY=1")
+    log.info("daemon.ready", ms=round((time.monotonic() - started) * 1000))
 
     restoring = asyncio.create_task(_restore_effects(pipeline, effects_file))
     microphone, unavailable = await _start_microphone(config, paths, notifier)
@@ -445,6 +465,12 @@ async def run(config: Config, paths: Paths) -> None:
     if microphone is not None:
         pipeline.audio_sink = microphone.sounds_sink
     notifier.changed()
+    log.info(
+        "daemon.started",
+        microphone=microphone.source if microphone else None,
+        microphone_unavailable=unavailable or None,
+        ms=round((time.monotonic() - started) * 1000),
+    )
 
     checking = None
     if config.device not in VIRTUAL_DEVICES:
@@ -452,12 +478,16 @@ async def run(config: Config, paths: Paths) -> None:
         checking = asyncio.create_task(_check_visible(pipeline, config.device, fix=fix))
 
     await stop.wait()
-    log.info("Stopping")
+    stopping = time.monotonic()
+    log.info("daemon.stopping", uptime_s=round(stopping - started))
     systemd.notify("STOPPING=1")
     serving.cancel()
     restoring.cancel()
     if checking is not None:
         checking.cancel()
-    await asyncio.to_thread(pipeline.stop)
+    with logs.timed(log, "pipeline.stopped"):
+        await asyncio.to_thread(pipeline.stop)
     if microphone is not None:
-        await microphone.stop()
+        with logs.timed(log, "microphone.stopped"):
+            await microphone.stop()
+    log.info("daemon.stopped", ms=round((time.monotonic() - stopping) * 1000))

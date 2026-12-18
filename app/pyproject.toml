@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=2.2",
     "opencv-python-headless>=4.11",
     "pyside6>=6.8",
+    "structlog>=25.1",
 ]
 
 [project.optional-dependencies]

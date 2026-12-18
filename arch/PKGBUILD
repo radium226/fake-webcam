@@ -15,6 +15,7 @@ depends=(
   'python-click'
   'python-numpy'
   'python-opencv'
+  'python-structlog'
   'pyside6'
   'ffmpeg'
   'pipewire'

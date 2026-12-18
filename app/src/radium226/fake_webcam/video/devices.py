@@ -6,6 +6,10 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import logs
+
+log = logs.get(__name__)
+
 # struct v4l2_capability:
 #   driver[16] card[32] bus_info[32] version capabilities device_caps reserved[3]
 _CAPABILITY = struct.Struct("16s32s32sIII3I")
@@ -32,11 +36,13 @@ def query(path: str) -> VideoDevice | None:
     # O_NONBLOCK: querying a camera doesn't start it (no LED).
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
+    except OSError as e:
+        log.debug("device.unreadable", path=path, error=e.strerror)
         return None
     try:
         buffer = fcntl.ioctl(fd, _VIDIOC_QUERYCAP, bytes(_CAPABILITY.size))
-    except OSError:
+    except OSError as e:
+        log.debug("device.not_v4l2", path=path, error=e.strerror)
         return None
     finally:
         os.close(fd)
@@ -46,7 +52,15 @@ def query(path: str) -> VideoDevice | None:
     def text(raw: bytes) -> str:
         return raw.split(b"\0", 1)[0].decode(errors="replace")
 
-    return VideoDevice(path, text(card), text(driver), bool(caps & _V4L2_CAP_VIDEO_CAPTURE))
+    device = VideoDevice(path, text(card), text(driver), bool(caps & _V4L2_CAP_VIDEO_CAPTURE))
+    log.debug(
+        "device.queried",
+        path=path,
+        name=device.name,
+        driver=device.driver,
+        capture=device.capture,
+    )
+    return device
 
 
 def _video_nodes() -> list[str]:

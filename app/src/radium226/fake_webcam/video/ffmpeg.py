@@ -1,16 +1,18 @@
 """ffmpeg processes that decode into, or encode from, raw BGR frames."""
 
-import logging
+import shlex
 import subprocess
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 
 import numpy as np
 
+from .. import logs
 from .frame import Frame, Size
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 
 def scale_filter(size: Size) -> str:
@@ -69,10 +71,12 @@ class FrameReader:
             "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
             *(extra_outputs or []),
         ]  # fmt: skip
-        log.debug("Starting %s", " ".join(command))
+        self._started = time.monotonic()
         self._process = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
+        self._log = log.bind(ffmpeg=self._process.pid)
+        self._log.debug("ffmpeg.reader.started", command=shlex.join(command))
         threading.Thread(target=self._read_stderr, daemon=True).start()
         self._thread = threading.Thread(target=self._read_frames, daemon=True)
         self._thread.start()
@@ -85,7 +89,7 @@ class FrameReader:
         assert self._process.stderr is not None
         for line in self._process.stderr:
             text = line.decode(errors="replace").rstrip()
-            log.debug("ffmpeg[%d]: %s", self._process.pid, text)
+            self._log.info("ffmpeg.said", line=text)
             self._stderr.append(text)
 
     def _read_frames(self) -> None:
@@ -97,9 +101,22 @@ class FrameReader:
             data = stdout.read(frame_size)
             if len(data) < frame_size:
                 break
+            if self.frames == 0:
+                self._log.debug(
+                    "ffmpeg.first_frame", ms=round((time.monotonic() - self._started) * 1000)
+                )
             self.frames += 1
             self._on_frame(np.frombuffer(data, np.uint8).reshape(h, w, 3))
         code = self._process.wait()
+        seconds = time.monotonic() - self._started
+        self._log.debug(
+            "ffmpeg.reader.exited",
+            exit_code=code,
+            frames=self.frames,
+            seconds=round(seconds, 1),
+            fps=round(self.frames / seconds, 1) if seconds > 0 else None,
+            stopped=self._stopping,
+        )
         if self._stopping:
             return
         error = None if code == 0 else (self._stderr[-1] if self._stderr else f"exit code {code}")
@@ -112,6 +129,7 @@ class FrameReader:
             try:
                 self._process.wait(timeout=2)
             except subprocess.TimeoutExpired:
+                self._log.warning("ffmpeg.reader.killed", reason="didn't exit in 2 s")
                 self._process.kill()
         self._thread.join(timeout=2)
 
@@ -120,8 +138,8 @@ class FrameWriter:
     """A process taking raw BGR frames on stdin: ffmpeg to a v4l2 device, or ffplay."""
 
     def __init__(self, command: list[str]) -> None:
-        log.debug("Starting %s", " ".join(command))
         self._process = subprocess.Popen(command, stdin=subprocess.PIPE)
+        log.debug("ffmpeg.writer.started", pid=self._process.pid, command=shlex.join(command))
 
     @staticmethod
     def _raw_input(size: Size, fps: int) -> list[str]:
@@ -166,9 +184,12 @@ class FrameWriter:
             except BrokenPipeError:
                 pass
         try:
-            self._process.wait(timeout=2)
+            code = self._process.wait(timeout=2)
         except subprocess.TimeoutExpired:
+            log.warning("ffmpeg.writer.killed", pid=self._process.pid, reason="didn't exit in 2 s")
             self._process.kill()
+            return
+        log.debug("ffmpeg.writer.exited", pid=self._process.pid, exit_code=code)
 
 
 class NullWriter:

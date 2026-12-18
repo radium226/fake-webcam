@@ -6,7 +6,6 @@ and reports through Qt signals, which Qt delivers in the UI thread.
 """
 
 import asyncio
-import logging
 import threading
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
@@ -15,11 +14,12 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal
 
+from .. import logs
 from ..client import FakeWebcamClient
 from ..model import Camera, Microphone, MicrophoneStatus, Sound
 from ..varlink import VarlinkError
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 RECONNECT_EVERY = 2.0
 
@@ -83,8 +83,12 @@ class Bridge(QObject):
             except VarlinkError as e:
                 name = e.error.rpartition(".")[2]
                 details = ", ".join(f"{v}" for v in e.parameters.values())
+                log.warning("action.failed", error=e.error, parameters=e.parameters)
                 self.failed.emit(f"{name}: {details}" if details else name)
             except OSError as e:
+                log.warning(
+                    "action.failed", error="daemon unreachable", reason=e.strerror or str(e)
+                )
                 self.failed.emit(f"The daemon isn't running ({e.strerror or e})")
 
         return asyncio.run_coroutine_threadsafe(run(), self._loop)
@@ -105,8 +109,12 @@ class Bridge(QObject):
         try:
             microphones: list[Microphone] = await client.microphone.microphones()
             sounds: list[Sound] = await client.microphone.sounds()
-        except VarlinkError:
+        except VarlinkError as e:
+            log.debug("lists.no_microphone", error=e.error)
             microphones, sounds = [], []
+        log.debug(
+            "lists.loaded", cameras=len(cameras), microphones=len(microphones), sounds=len(sounds)
+        )
         self.microphones.emit(microphones)
         self.sounds.emit(sounds)
 
@@ -118,17 +126,19 @@ class Bridge(QObject):
                     webcam = await FakeWebcamClient.connect(self._socket)
                     if connected is not True:
                         connected = True
+                        log.info("daemon.connected", socket=str(self._socket))
                         self.connected.emit(True)
                     async with webcam:
                         await self._lists(webcam)
                         tasks.create_task(self._watch_webcam())
                         tasks.create_task(self._watch_microphone())
             except* (OSError, ConnectionError) as group:
-                log.debug("Not connected: %s", group.exceptions)
+                log.debug("daemon.unreachable", errors=[str(e) for e in group.exceptions])
             except* VarlinkError as group:
-                log.warning("Unexpected error: %s", group.exceptions)
+                log.warning("daemon.unexpected_error", errors=[str(e) for e in group.exceptions])
             if connected is not False:
                 connected = False
+                log.info("daemon.disconnected", retry_every_s=RECONNECT_EVERY)
                 self.connected.emit(False)
             await asyncio.sleep(RECONNECT_EVERY)
 
@@ -147,7 +157,9 @@ class Bridge(QObject):
             except VarlinkError as e:
                 if not e.error.endswith(".Unavailable"):
                     raise
-                self.microphone.emit(str(e.parameters.get("reason", "unavailable")))
+                reason = str(e.parameters.get("reason", "unavailable"))
+                log.info("microphone.unavailable", reason=reason)
+                self.microphone.emit(reason)
                 # It may be starting: look again in a while (by reconnecting).
                 await asyncio.sleep(RECONNECT_EVERY * 2)
                 raise ConnectionError("Microphone unavailable") from e

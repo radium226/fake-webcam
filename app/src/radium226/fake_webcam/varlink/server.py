@@ -8,11 +8,15 @@ without "more", it only sends its first reply.
 
 import asyncio
 import inspect
-import logging
+import itertools
 import socket
+import struct
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+import structlog
 
 from .protocol import (
     MESSAGE_LIMIT,
@@ -24,7 +28,27 @@ from .protocol import (
     read_message,
 )
 
-log = logging.getLogger(__name__)
+log = structlog.stdlib.get_logger(__name__)
+_connections = itertools.count(1)
+
+
+def _peer(writer: asyncio.StreamWriter) -> dict[str, Any]:
+    """Who's on the other end of the socket: their process (Linux)."""
+    sock = writer.get_extra_info("socket")
+    if sock is None:
+        return {}
+    try:
+        credentials = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    except OSError:
+        return {}
+    pid, uid, _ = struct.unpack("3i", credentials)
+    try:
+        with open(f"/proc/{pid}/comm") as comm:
+            process = comm.read().strip()
+    except OSError:
+        process = "?"
+    return {"peer_pid": pid, "peer": process, "peer_uid": uid}
+
 
 type Parameters = dict[str, Any]
 type Method = (
@@ -104,9 +128,15 @@ class Server:
     async def serve(self, sock: socket.socket) -> None:
         """Serve clients on a listening Unix socket, until cancelled."""
         server = await asyncio.start_unix_server(self._handle, sock=sock, limit=MESSAGE_LIMIT)
+        log.info(
+            "varlink.serving",
+            socket=sock.getsockname() or "(from systemd)",
+            interfaces=[name for name in self._interfaces if name != SERVICE_INTERFACE],
+        )
         try:
             await server.serve_forever()
         finally:
+            log.info("varlink.stopped")
             # Also drop connected clients (e.g. one watching): they'd keep us alive.
             server.close()
             server.close_clients()
@@ -137,14 +167,23 @@ class Server:
         return interface, method
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # Every log line about this connection says which one (and who).
+        structlog.contextvars.bind_contextvars(connection=next(_connections))
+        log.debug("varlink.connected", **_peer(writer))
+        started, calls = time.monotonic(), 0
         try:
             # Calls on one connection are answered in order, one at a time.
             while (call := await read_message(reader)) is not None:
-                await self._dispatch(call, writer)
+                calls += 1
+                with structlog.contextvars.bound_contextvars(method=call.get("method")):
+                    await self._dispatch(call, writer)
         except (ConnectionError, ValueError) as e:
-            log.debug("Dropping client: %s", e)
+            log.debug("varlink.dropped", reason=str(e) or type(e).__name__)
         finally:
             writer.close()
+            log.debug(
+                "varlink.disconnected", calls=calls, seconds=round(time.monotonic() - started, 1)
+            )
 
     async def _dispatch(self, call: Parameters, writer: asyncio.StreamWriter) -> None:
         oneway = bool(call.get("oneway"))
@@ -167,6 +206,12 @@ class Server:
 
         qualified = call.get("method")
         parameters = call.get("parameters") or {}
+        started = time.perf_counter()
+
+        def ms() -> float:
+            return round((time.perf_counter() - started) * 1000, 1)
+
+        log.debug("varlink.call", parameters=parameters, more=more, oneway=oneway)
         try:
             if not isinstance(qualified, str):
                 raise InvalidParameter("method")
@@ -175,8 +220,10 @@ class Server:
             _, method = self._lookup(qualified)
             if inspect.isasyncgenfunction(method):
                 stream = method(parameters)
+                replies = 0
                 try:
                     async for parameters_out in stream:
+                        replies += 1
                         if not more:
                             await reply(parameters_out)
                             return
@@ -185,13 +232,16 @@ class Server:
                         await reply({})
                 finally:
                     await stream.aclose()
+                    log.debug("varlink.stream.ended", replies=replies, ms=ms())
             else:
                 await reply(await method(parameters))  # type: ignore[misc]
+                log.debug("varlink.replied", ms=ms())
         except VarlinkError as e:
+            log.info("varlink.error", error=e.error, parameters=e.parameters, ms=ms())
             await reply_error(e)
         except ConnectionError:
             raise
         except Exception as e:
-            log.exception("%s failed", qualified)
+            log.exception("varlink.crashed", ms=ms())
             name = qualified.rpartition(".")[0] if isinstance(qualified, str) else ""
             await reply_error(VarlinkError(f"{name}.InternalError", {"message": str(e)}))

@@ -13,16 +13,17 @@ only forwarded while some app records from the fake one, and never while muted
 
 import asyncio
 import contextlib
-import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+from .. import logs
 from ..model import Microphone, MicrophoneStatus, Playback, Sound
 from . import pulse
 
-log = logging.getLogger(__name__)
+log = logs.get(__name__)
 
 SOUND_EXTENSIONS = {".wav", ".flac", ".ogg", ".oga", ".opus", ".mp3", ".m4a", ".aac"}
 # How often we look for apps recording from the fake microphone.
@@ -126,12 +127,21 @@ class FakeMicrophone:
         self._source_index = sources[self.source].index
         self._microphone = await self._pick_microphone(self._wanted_microphone)
         self._poller = asyncio.create_task(self._poll())
-        log.info("Fake microphone %s ready (real one: %s)", self.source, self._microphone)
+        log.info(
+            "microphone.ready",
+            source=self.source,
+            source_index=self._source_index,
+            real=self._microphone.name if self._microphone else None,
+            real_description=self._microphone.description if self._microphone else None,
+            monitor=self._monitor_module is not None,
+            modules=self._modules,
+        )
 
     async def stop(self) -> None:
         # From now on, nothing opens anything (a player ending would reopen
         # the real microphone, for instance).
         self._stopping = True
+        log.info("microphone.stopping", playing=len(self._players), modules=len(self._modules))
         if self._poller is not None:
             self._poller.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -159,7 +169,12 @@ class FakeMicrophone:
                 f"sink={self.mix}",
                 f"source={self.sounds_sink}.monitor",
             }:
-                log.info("Unloading leftover module %d (%s)", module.index, module.name)
+                log.info(
+                    "microphone.leftover",
+                    index=module.index,
+                    module=module.name,
+                    arguments=module.argument,
+                )
                 with contextlib.suppress(pulse.PulseError):
                     await pulse.unload_module(module.index)
 
@@ -183,6 +198,7 @@ class FakeMicrophone:
             self._monitor_module = None
 
     async def set_monitor(self, monitor: bool) -> None:
+        log.info("microphone.monitor", on=monitor, to=self._monitor_sink or "default output")
         async with self._lock:
             self._monitor = monitor
             if monitor and self._monitor_module is None:
@@ -220,16 +236,30 @@ class FakeMicrophone:
         if name:
             # Any source works, even a monitor (handy for tests).
             if name not in sources:
+                log.warning("microphone.not_found", name=name, found=sorted(sources))
                 raise LookupError(name)
             return Microphone(name, sources[name].description)
         default = await pulse.default_source()
         if default in sources and not default.startswith(self.name):
+            log.info("microphone.picked", name=default, why="the default source")
             return Microphone(default, sources[default].description)
         microphones = await self.microphones()
-        return microphones[0] if microphones else None
+        picked = microphones[0] if microphones else None
+        log.info(
+            "microphone.picked",
+            name=picked.name if picked else None,
+            why="the first one" if picked else "none found",
+            default=default,
+        )
+        return picked
 
     async def set_microphone(self, name: str) -> None:
         microphone = await self._pick_microphone(name)
+        log.info(
+            "microphone.selected",
+            name=microphone.name if microphone else None,
+            previous=self._microphone.name if self._microphone else None,
+        )
         async with self._lock:
             self._microphone = microphone
             await self._close_loopback()
@@ -237,12 +267,14 @@ class FakeMicrophone:
         self._on_change()
 
     async def set_muted(self, muted: bool) -> None:
+        log.info("microphone.muted" if muted else "microphone.unmuted")
         async with self._lock:
             self._muted = muted
             await self._update()
         self._on_change()
 
     async def set_volume(self, volume: float) -> None:
+        log.info("microphone.volume", volume=volume, previous=self._volume)
         async with self._lock:
             self._volume = max(0.0, volume)
             await self._apply_volume()
@@ -258,6 +290,7 @@ class FakeMicrophone:
         for sink_input in await pulse.sink_inputs():
             if sink_input.get("owner_module") == self._loopback:
                 await pulse.set_sink_input_volume(sink_input["index"], self._volume)
+                log.debug("microphone.volume.applied", sink_input=sink_input["index"])
 
     async def _open_loopback(self) -> None:
         assert self._microphone is not None
@@ -266,9 +299,15 @@ class FakeMicrophone:
         chosen = {s.name: s.index for s in await pulse.sources()}.get(self._microphone.name)
         if chosen is None:
             self._error = f"Microphone {self._microphone.name} not found"
-            log.warning("%s", self._error)
+            log.warning("microphone.missing", name=self._microphone.name)
             return
-        log.info("Forwarding microphone %s", self._microphone.name)
+        log.info(
+            "microphone.opening",
+            name=self._microphone.name,
+            description=self._microphone.description,
+            source_index=chosen,
+            listeners=self._consumers,
+        )
         try:
             self._loopback = await pulse.load_module(
                 "module-loopback",
@@ -283,7 +322,7 @@ class FakeMicrophone:
             )
         except pulse.PulseError as e:
             self._error = f"Can't forward microphone {self._microphone.name}: {e}"
-            log.warning("%s", self._error)
+            log.warning("microphone.open.failed", name=self._microphone.name, error=str(e))
             return
         captured = await self._loopback_source()
         if captured != chosen:
@@ -291,9 +330,16 @@ class FakeMicrophone:
             self._error = (
                 f"Microphone {self._microphone.name} went away: not forwarding another one"
             )
-            log.warning("%s (the loopback captured from source %s)", self._error, captured)
+            log.warning(
+                "microphone.wrong_source",
+                name=self._microphone.name,
+                expected=chosen,
+                captured=captured,
+                action="closed, not forwarding another microphone",
+            )
             return
         self._error = None
+        log.info("microphone.opened", name=self._microphone.name, loopback=self._loopback)
         if self._volume != 1.0:
             # The loopback's stream shows up asynchronously.
             for _ in range(20):
@@ -315,7 +361,13 @@ class FakeMicrophone:
     async def _close_loopback(self) -> None:
         if self._loopback is None:
             return
-        log.info("Releasing microphone")
+        log.info(
+            "microphone.closing",
+            loopback=self._loopback,
+            listeners=self._consumers,
+            muted=self._muted,
+            replaced=any(p.playback.replace for p in self._players.values()),
+        )
         with contextlib.suppress(pulse.PulseError):
             await pulse.unload_module(self._loopback)
         self._loopback = None
@@ -328,7 +380,7 @@ class FakeMicrophone:
                 if changed:
                     self._on_change()
             except pulse.PulseError as e:
-                log.warning("%s", e)
+                log.warning("microphone.poll.failed", error=str(e))
             await asyncio.sleep(POLL_EVERY)
 
     async def _update(self) -> bool:
@@ -336,12 +388,20 @@ class FakeMicrophone:
         if self._stopping:
             return False
         now = time.monotonic()
-        consumers = sum(
-            1
+        recording = [
+            o
             for o in await pulse.source_outputs()
             if o.get("source") == self._source_index and not pulse.is_level_meter(o)
-        )
+        ]
+        consumers = len(recording)
         changed = consumers != self._consumers
+        if changed:
+            log.info(
+                "microphone.listeners",
+                count=consumers,
+                previous=self._consumers,
+                apps=sorted(_app_name(o) for o in recording),
+            )
         self._consumers = consumers
         if consumers:
             self._last_consumed = now
@@ -379,6 +439,15 @@ class FakeMicrophone:
         process = await asyncio.create_subprocess_exec(
             *command, stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
         )
+        log.info(
+            "sound.playing",
+            id=playback.id,
+            path=str(path),
+            volume=volume,
+            loop=loop,
+            replace=replace,
+            pid=process.pid,
+        )
         player = _Player(playback, process)
         async with self._lock:
             self._players[playback.id] = player
@@ -390,10 +459,19 @@ class FakeMicrophone:
         return playback.id
 
     async def _wait(self, player: _Player) -> None:
+        started = time.monotonic()
         _, stderr = await player.process.communicate()
-        if player.process.returncode not in (0, -15) and stderr:
+        code = player.process.returncode
+        log.info(
+            "sound.ended",
+            id=player.playback.id,
+            exit_code=code,
+            stopped=code == -15,
+            seconds=round(time.monotonic() - started, 1),
+        )
+        if code not in (0, -15) and stderr:
             self._error = f"Can't play {player.playback.path}: {stderr.decode().strip()}"
-            log.warning("%s", self._error)
+            log.warning("sound.failed", id=player.playback.id, error=stderr.decode().strip())
         async with self._lock:
             if self._players.pop(player.playback.id, None) is not None:
                 await self._update()
@@ -411,6 +489,7 @@ class FakeMicrophone:
         players = (
             [self._players[playback_id]] if playback_id is not None else self._players.values()
         )
+        log.info("sound.stopping", id=playback_id or "all", count=len(players))
         for player in list(players):
             await self._kill(player)
 
@@ -428,5 +507,19 @@ class FakeMicrophone:
     async def play_sound(self, name: str, volume: float = 1.0) -> int:
         sound = next((s for s in self.sounds() if s.name == name), None)
         if sound is None:
+            log.warning("sound.not_found", name=name, folder=str(self._sounds_dir))
             raise LookupError(name)
         return await self.play(Path(sound.path), volume=volume)
+
+
+def _app_name(output: dict[str, Any]) -> str:
+    """Who records: the app's name (and process id), as PipeWire knows it."""
+    properties = output.get("properties") or {}
+    name = (
+        properties.get("application.name")
+        or properties.get("application.process.binary")
+        or properties.get("node.name")
+        or "?"
+    )
+    pid = properties.get("application.process.id")
+    return f"{name} ({pid})" if pid else name
