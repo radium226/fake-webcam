@@ -311,7 +311,9 @@ class FakeMicrophone:
             return False
         now = time.monotonic()
         consumers = sum(
-            1 for o in await pulse.source_outputs() if o.get("source") == self._source_index
+            1
+            for o in await pulse.source_outputs()
+            if o.get("source") == self._source_index and not pulse.is_level_meter(o)
         )
         changed = consumers != self._consumers
         self._consumers = consumers

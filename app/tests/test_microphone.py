@@ -275,3 +275,13 @@ async def test_you_dont_hear_yourself(
     finally:
         voice.terminate()
         await voice.wait()
+
+
+def test_level_meters_are_not_consumers() -> None:
+    from radium226.fake_webcam.audio.pulse import is_level_meter
+
+    pavucontrol = {"properties": {"media.name": "Peak detect", "stream.monitor": "true"}}
+    peaks = {"properties": {"resample.peaks": "true"}}
+    meet = {"properties": {"application.name": "Firefox", "media.name": "AudioStream"}}
+    assert is_level_meter(pavucontrol) and is_level_meter(peaks)
+    assert not is_level_meter(meet) and not is_level_meter({})

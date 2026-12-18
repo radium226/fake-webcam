@@ -54,6 +54,12 @@ async def source_outputs() -> list[dict[str, Any]]:
     return await pactl_json("list", "source-outputs")
 
 
+def is_level_meter(output: dict[str, Any]) -> bool:
+    """A stream that only shows the sound level (pavucontrol...), not a recording."""
+    properties = output.get("properties") or {}
+    return properties.get("stream.monitor") == "true" or properties.get("resample.peaks") == "true"
+
+
 async def sink_inputs() -> list[dict[str, Any]]:
     return await pactl_json("list", "sink-inputs")
 
