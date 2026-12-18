@@ -154,7 +154,7 @@ def _target(source: str) -> list[str]:
 
 
 async def record(seconds: float = 1.5, source: str = f"{NAME}-mic") -> float:
-    """Record from the fake microphone (or `source`): its mean volume, in dB.
+    """Record from the fake microphone (or `source`): its level, in dB.
 
     Never from another source: if it's not there, the recording is empty. An
     empty recording (connected too late) is tried again, a few times.
@@ -201,8 +201,13 @@ async def _record(seconds: float, source: str) -> float:
     # pw-record takes about half a second to start.
     if len(samples) < 0.1 * seconds * RATE:
         raise _Empty(f"Recorded nothing from {source}")
-    rms = float(np.sqrt(np.mean(samples**2)))
-    return 20 * math.log10(rms) if rms > 0 else -math.inf
+    # Its level: what most of it sounds like (3/4 of its 0.1 s chunks), so that
+    # one glitch (a pop when the graph changes, rare) doesn't count as sound.
+    chunk = RATE // 10
+    chunks = samples[: len(samples) // chunk * chunk].reshape(-1, chunk)
+    rms = np.sqrt((chunks**2).mean(axis=1))
+    level = float(np.percentile(rms, 75))
+    return 20 * math.log10(level) if level > 0 else -math.inf
 
 
 async def speak(room: str, seconds: float) -> asyncio.subprocess.Process:
