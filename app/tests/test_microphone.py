@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -74,25 +75,34 @@ def home(tmp_path: Path, real_microphone: str) -> Path:
     return tmp_path
 
 
-@pytest.fixture
-def daemon(home: Path) -> Iterator[Path]:
+@contextmanager
+def running_daemon(home: Path) -> Iterator[Path]:
     env = {**os.environ, "FAKE_WEBCAM_HOME": str(home)}
     for name in list(env):
         if name.startswith("FAKE_WEBCAM_") and name != "FAKE_WEBCAM_HOME":
             del env[name]  # e.g. FAKE_WEBCAM_AUDIO_NAME, set by mise
     process = subprocess.Popen([sys.executable, "-m", "radium226.fake_webcam", "daemon"], env=env)
-    socket = home / "run" / "fake-webcam.sock"
-    deadline = time.monotonic() + 10
-    while not socket.exists():
-        assert process.poll() is None, "The daemon died"
-        assert time.monotonic() < deadline, "The daemon didn't start"
-        time.sleep(0.05)
-    yield socket
-    process.terminate()
-    assert process.wait(timeout=10) == 0
+    try:
+        socket = home / "run" / "fake-webcam.sock"
+        deadline = time.monotonic() + 10
+        while not socket.exists():
+            assert process.poll() is None, "The daemon died"
+            assert time.monotonic() < deadline, "The daemon didn't start"
+            time.sleep(0.05)
+        yield socket
+    finally:
+        process.terminate()
+        assert process.wait(timeout=10) == 0
     # Everything we loaded into PipeWire is gone.
     assert NAME + "-mic" not in pactl("list", "short", "sources")
-    assert f"sink={NAME}-mix" not in pactl("list", "short", "modules")
+    modules = pactl("list", "short", "modules")
+    assert f"{NAME}-mix" not in modules and f"{NAME}-mic" not in modules
+
+
+@pytest.fixture
+def daemon(home: Path) -> Iterator[Path]:
+    with running_daemon(home) as socket:
+        yield socket
 
 
 @pytest.fixture
@@ -207,3 +217,16 @@ async def test_replace_closes_the_real_microphone(
     finally:
         voice.terminate()
         await voice.wait()
+
+
+def test_cleans_up_after_a_crash(home: Path) -> None:
+    """Devices left by a daemon that died are removed by the next one."""
+    pactl(
+        "load-module", "module-null-sink", f"sink_name={NAME}-mix",
+        "sink_properties=node.hidden=true",
+    )  # fmt: skip
+    with running_daemon(home):
+        modules = pactl("list", "short", "modules")
+        # Only the daemon's own (PipeWire may give it the leftover's index back).
+        assert modules.count(f"sink_name={NAME}-mix") == 1
+        assert f'description="Fake Microphone ({NAME}) mix"' in modules

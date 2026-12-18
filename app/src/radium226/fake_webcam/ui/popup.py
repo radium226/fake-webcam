@@ -1,0 +1,338 @@
+"""The small window opened from the tray: everything the daemon can do, one click away."""
+
+from functools import partial
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..model import Camera, Microphone, MicrophoneStatus, Sound, Source, SourceKind, Status
+from .bridge import Bridge
+
+VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi);;All files (*)"
+IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)"
+AUDIO_FILTER = "Audio (*.mp3 *.ogg *.oga *.opus *.flac *.wav *.m4a);;All files (*)"
+SOUND_COLUMNS = 3
+
+
+class Popup(QWidget):
+    def __init__(self, bridge: Bridge, sounds_hint: Path) -> None:
+        super().__init__()
+        self._bridge = bridge
+        self._sounds_hint = sounds_hint
+        self._webcam: Status | None = None
+        self._microphone: MicrophoneStatus | str | None = None
+        self._last_dir = str(Path.home())
+
+        self.setWindowTitle("Fake Webcam")
+        layout = QVBoxLayout(self)
+        # Fixed size: sway floats it instead of tiling it.
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+
+        self._connection = QLabel()
+        layout.addWidget(self._connection)
+        layout.addWidget(self._build_webcam())
+        layout.addWidget(self._build_microphone())
+        layout.addWidget(self._build_soundboard())
+
+        self._error = QLabel()
+        self._error.setWordWrap(True)
+        self._error.setStyleSheet("color: #f85149")
+        self._error.setFixedWidth(360)
+        self._error.hide()
+        layout.addWidget(self._error)
+        self._error_timer = QTimer(self, singleShot=True, interval=6000)
+        self._error_timer.timeout.connect(self._error.hide)
+
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.hide)
+
+        bridge.connected.connect(self._on_connected)
+        bridge.webcam.connect(self._on_webcam)
+        bridge.microphone.connect(self._on_microphone)
+        bridge.cameras.connect(self._on_cameras)
+        bridge.microphones.connect(self._on_microphones)
+        bridge.sounds.connect(self._on_sounds)
+        bridge.failed.connect(self.show_error)
+        self._on_connected(False)
+
+    # --- Building ----------------------------------------------------------------
+
+    def _build_webcam(self) -> QGroupBox:
+        box = QGroupBox("Webcam")
+        layout = QVBoxLayout(box)
+        self._webcam_label = QLabel()
+        self._webcam_label.setWordWrap(True)
+        layout.addWidget(self._webcam_label)
+
+        row = QHBoxLayout()
+        self._sources = QButtonGroup(self)
+        self._source_buttons: dict[SourceKind, QPushButton] = {}
+        for kind, text, tip in [
+            (SourceKind.CAMERA, "Camera", "The real camera"),
+            (SourceKind.FREEZE, "Freeze", "The current frame, frozen"),
+            (SourceKind.LOOP, "Loop", "The last seconds of camera, back and forth"),
+        ]:
+            button = QPushButton(text, checkable=True, toolTip=tip)
+            self._sources.addButton(button)
+            self._source_buttons[kind] = button
+            row.addWidget(button)
+        self._loop_seconds = QDoubleSpinBox(
+            minimum=1, maximum=30, value=5, suffix=" s", decimals=0, toolTip="Loop length"
+        )
+        row.addWidget(self._loop_seconds)
+        layout.addLayout(row)
+        self._source_buttons[SourceKind.CAMERA].clicked.connect(
+            lambda: self._show(Source(SourceKind.CAMERA))
+        )
+        self._source_buttons[SourceKind.FREEZE].clicked.connect(
+            lambda: self._show(Source(SourceKind.FREEZE))
+        )
+        self._source_buttons[SourceKind.LOOP].clicked.connect(
+            lambda: self._show(Source(SourceKind.LOOP, seconds=self._loop_seconds.value()))
+        )
+
+        row = QHBoxLayout()
+        for kind, text in [(SourceKind.VIDEO, "Video…"), (SourceKind.IMAGE, "Image…")]:
+            button = QPushButton(text, checkable=True)
+            self._sources.addButton(button)
+            self._source_buttons[kind] = button
+            row.addWidget(button)
+        self._video_sound = QCheckBox("With its sound", checked=True)
+        row.addWidget(self._video_sound)
+        layout.addLayout(row)
+        self._source_buttons[SourceKind.VIDEO].clicked.connect(self._pick_video)
+        self._source_buttons[SourceKind.IMAGE].clicked.connect(self._pick_image)
+
+        self._camera_combo = QComboBox(toolTip="The real camera")
+        self._camera_combo.activated.connect(self._pick_camera)
+        layout.addWidget(self._camera_combo)
+        return box
+
+    def _build_microphone(self) -> QGroupBox:
+        box = QGroupBox("Microphone")
+        layout = QVBoxLayout(box)
+        self._microphone_label = QLabel()
+        self._microphone_label.setWordWrap(True)
+        layout.addWidget(self._microphone_label)
+
+        self._microphone_combo = QComboBox(toolTip="The real microphone")
+        self._microphone_combo.activated.connect(self._pick_microphone)
+        layout.addWidget(self._microphone_combo)
+
+        row = QHBoxLayout()
+        self._mute = QPushButton("Mute", checkable=True, toolTip="Close the real microphone")
+        self._mute.clicked.connect(
+            lambda checked: self._bridge.do(lambda c: c.microphone.set_muted(checked))
+        )
+        row.addWidget(self._mute)
+        self._volume = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=200, value=100)
+        self._volume.setToolTip("Volume of the real microphone")
+        self._volume.sliderReleased.connect(
+            lambda: self._bridge.do(lambda c: c.microphone.set_volume(self._volume.value() / 100))
+        )
+        row.addWidget(self._volume)
+        layout.addLayout(row)
+
+        row = QHBoxLayout()
+        play = QPushButton("Play…", toolTip="Play an audio file into the microphone")
+        play.clicked.connect(self._pick_audio)
+        row.addWidget(play)
+        self._replace = QCheckBox("Instead of me", toolTip="Mute the real microphone meanwhile")
+        row.addWidget(self._replace)
+        self._loop_audio = QCheckBox("Loop")
+        row.addWidget(self._loop_audio)
+        self._stop = QPushButton("Stop", toolTip="Stop all the sounds")
+        self._stop.clicked.connect(lambda: self._bridge.do(lambda c: c.microphone.stop()))
+        row.addWidget(self._stop)
+        layout.addLayout(row)
+
+        self._playing_label = QLabel()
+        self._playing_label.setWordWrap(True)
+        layout.addWidget(self._playing_label)
+        self._microphone_box = box
+        return box
+
+    def _build_soundboard(self) -> QGroupBox:
+        box = QGroupBox("Soundboard")
+        self._sounds_layout = QGridLayout(box)
+        self._soundboard_box = box
+        return box
+
+    # --- Actions -----------------------------------------------------------------
+
+    def _show(self, source: Source) -> None:
+        self._bridge.do(lambda c: c.show(source))
+
+    def _open(self, title: str, filters: str) -> str | None:
+        path, _ = QFileDialog.getOpenFileName(self, title, self._last_dir, filters)
+        if path:
+            self._last_dir = str(Path(path).parent)
+        return path or None
+
+    def _pick_video(self) -> None:
+        if path := self._open("Show a video", VIDEO_FILTER):
+            self._show(Source(SourceKind.VIDEO, path=path, audio=self._video_sound.isChecked()))
+        else:
+            self._sync_source()
+
+    def _pick_image(self) -> None:
+        if path := self._open("Show an image", IMAGE_FILTER):
+            self._show(Source(SourceKind.IMAGE, path=path))
+        else:
+            self._sync_source()
+
+    def _pick_audio(self) -> None:
+        if path := self._open("Play into the microphone", AUDIO_FILTER):
+            replace, loop = self._replace.isChecked(), self._loop_audio.isChecked()
+            self._bridge.do(lambda c: c.microphone.play(path, loop=loop, replace=replace))
+
+    def _pick_camera(self, index: int) -> None:
+        path = self._camera_combo.itemData(index)
+        self._bridge.do(lambda c: c.set_camera(path))
+
+    def _pick_microphone(self, index: int) -> None:
+        name = self._microphone_combo.itemData(index)
+        self._bridge.do(lambda c: c.microphone.set_microphone(name))
+
+    def _play_sound(self, name: str) -> None:
+        self._bridge.do(lambda c: c.microphone.play_sound(name))
+
+    def show_error(self, message: str) -> None:
+        self._error.setText(message)
+        self._error.show()
+        self._error_timer.start()
+
+    # --- Updates -----------------------------------------------------------------
+
+    def _on_connected(self, connected: bool) -> None:
+        self._connection.setText(
+            "" if connected else "⚠ The daemon isn't running: start fake-webcam.service"
+        )
+        self._connection.setVisible(not connected)
+        for box in self.findChildren(QGroupBox):
+            box.setEnabled(connected)
+
+    def _on_webcam(self, status: Status) -> None:
+        self._webcam = status
+        source = status.source
+        what = {
+            SourceKind.CAMERA: "the camera",
+            SourceKind.FREEZE: "a frozen frame",
+            SourceKind.LOOP: f"a {source.seconds or 5:g} s loop",
+            SourceKind.VIDEO: f"the video {Path(source.path or '').name}",
+            SourceKind.IMAGE: f"the image {Path(source.path or '').name}",
+        }[source.kind]
+        apps = f"{status.consumers} app{'s' if status.consumers != 1 else ''}"
+        camera = "on" if status.camera_open else "off"
+        text = f"Showing <b>{what}</b> to {apps} · camera {camera}"
+        if status.error:
+            text += f"<br><span style='color:#f85149'>{status.error}</span>"
+        self._webcam_label.setText(text)
+        self._sync_source()
+        self._select(self._camera_combo, status.camera.path if status.camera else None)
+
+    def _sync_source(self) -> None:
+        if self._webcam is not None:
+            self._source_buttons[self._webcam.source.kind].setChecked(True)
+
+    def _on_microphone(self, status: MicrophoneStatus | str) -> None:
+        self._microphone = status
+        if isinstance(status, str):
+            self._microphone_label.setText(f"Unavailable: {status}")
+            for child in self._microphone_box.findChildren(QWidget):
+                if child is not self._microphone_label:
+                    child.setEnabled(False)
+            self._soundboard_box.setEnabled(False)
+            return
+        for child in self._microphone_box.findChildren(QWidget):
+            child.setEnabled(True)
+        self._soundboard_box.setEnabled(True)
+        apps = f"{status.consumers} app{'s' if status.consumers != 1 else ''}"
+        real = "muted" if status.muted else ("on" if status.microphone_open else "off")
+        text = f"Heard by {apps} · microphone {real}"
+        if status.error:
+            text += f"<br><span style='color:#f85149'>{status.error}</span>"
+        self._microphone_label.setText(text)
+        self._mute.setChecked(status.muted)
+        self._mute.setText("Unmute" if status.muted else "Mute")
+        if not self._volume.isSliderDown():
+            self._volume.setValue(round(status.volume * 100))
+        self._stop.setEnabled(bool(status.playing))
+        self._playing_label.setText(
+            "<br>".join(
+                f"▶ {Path(p.path).name}" + (" (instead of me)" if p.replace else "")
+                for p in status.playing
+            )
+        )
+        self._playing_label.setVisible(bool(status.playing))
+        self._select(self._microphone_combo, status.microphone.name if status.microphone else None)
+
+    def _on_cameras(self, cameras: list[Camera]) -> None:
+        self._fill(self._camera_combo, [(c.name, c.path) for c in cameras])
+        if self._webcam is not None and self._webcam.camera is not None:
+            self._select(self._camera_combo, self._webcam.camera.path)
+
+    def _on_microphones(self, microphones: list[Microphone]) -> None:
+        self._fill(self._microphone_combo, [(m.description, m.name) for m in microphones])
+        status = self._microphone
+        if isinstance(status, MicrophoneStatus) and status.microphone is not None:
+            self._select(self._microphone_combo, status.microphone.name)
+
+    def _on_sounds(self, sounds: list[Sound]) -> None:
+        while (item := self._sounds_layout.takeAt(0)) is not None:
+            if widget := item.widget():
+                widget.deleteLater()
+        if not sounds:
+            hint = QLabel(f"Put audio files in<br><code>{self._sounds_hint}</code>")
+            hint.setWordWrap(True)
+            self._sounds_layout.addWidget(hint, 0, 0)
+            return
+        for i, s in enumerate(sounds):
+            button = QPushButton(s.name)
+            button.clicked.connect(partial(self._play_sound, s.name))
+            self._sounds_layout.addWidget(button, i // SOUND_COLUMNS, i % SOUND_COLUMNS)
+
+    @staticmethod
+    def _fill(combo: QComboBox, items: list[tuple[str, str]]) -> None:
+        combo.clear()
+        for text, data in items:
+            combo.addItem(text, data)
+
+    @staticmethod
+    def _select(combo: QComboBox, data: str | None) -> None:
+        """Select the item for `data`, adding one if the daemon uses something unlisted."""
+        if data is None:
+            combo.setCurrentIndex(-1)
+            return
+        index = combo.findData(data)
+        if index < 0:
+            combo.addItem(f"{data} (not found)", data)
+            index = combo.count() - 1
+        combo.setCurrentIndex(index)
+
+    # --- Window ------------------------------------------------------------------
+
+    def toggle(self) -> None:
+        if self.isVisible():
+            self.hide()
+        else:
+            self._bridge.refresh_lists()
+            self.show()
+            self.raise_()
+            self.activateWindow()

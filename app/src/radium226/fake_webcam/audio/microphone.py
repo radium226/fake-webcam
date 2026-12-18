@@ -111,14 +111,15 @@ class FakeMicrophone:
     async def _unload_leftovers(self) -> None:
         """Modules of ours left by a daemon that didn't stop cleanly."""
         for module in await pulse.modules():
-            argument = module.get("argument") or ""
-            if f"sink_name={self.mix}" in argument or f"source_name={self.source}" in argument:
-                log.info("Unloading leftover module %s", module["index"])
+            argument = module.argument
+            if (
+                f"sink_name={self.mix} " in f"{argument} "
+                or f"source_name={self.source} " in f"{argument} "
+                or (module.name == "module-loopback" and f"sink={self.mix} " in f"{argument} ")
+            ):
+                log.info("Unloading leftover module %d (%s)", module.index, module.name)
                 with contextlib.suppress(pulse.PulseError):
-                    await pulse.unload_module(module["index"])
-            elif f"sink={self.mix}" in argument and module.get("name") == "module-loopback":
-                with contextlib.suppress(pulse.PulseError):
-                    await pulse.unload_module(module["index"])
+                    await pulse.unload_module(module.index)
 
     # --- Status ----------------------------------------------------------------
 

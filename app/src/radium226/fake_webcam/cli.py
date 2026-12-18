@@ -115,6 +115,14 @@ async def _microphone_status(client: FakeWebcamClient) -> MicrophoneStatus | str
 
 
 @main.command()
+def tray() -> None:
+    """Run the tray icon (and its popup)."""
+    from .ui.tray import run
+
+    raise SystemExit(run(_paths()))
+
+
+@main.command()
 @click.option("-w", "--watch", is_flag=True, help="Keep printing the status as it changes.")
 def status(watch: bool) -> None:
     """Show what the fake webcam and the fake microphone are doing."""

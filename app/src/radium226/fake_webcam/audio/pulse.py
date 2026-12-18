@@ -58,8 +58,26 @@ async def sink_inputs() -> list[dict[str, Any]]:
     return await pactl_json("list", "sink-inputs")
 
 
-async def modules() -> list[dict[str, Any]]:
-    return await pactl_json("list", "modules")
+@dataclass(frozen=True)
+class Module:
+    index: int
+    name: str
+    argument: str
+
+
+async def modules() -> list[Module]:
+    # Not --format=json: pactl leaves the module index out of it. Lines are
+    # "index<TAB>name<TAB>argument", and an argument can span several lines.
+    modules: list[Module] = []
+    for line in (await pactl("list", "short", "modules")).splitlines():
+        index, _, rest = line.partition("\t")
+        if index.isdigit() and rest:
+            name, _, argument = rest.partition("\t")
+            modules.append(Module(int(index), name, argument))
+        elif modules:
+            last = modules[-1]
+            modules[-1] = Module(last.index, last.name, f"{last.argument}\n{line}")
+    return modules
 
 
 async def load_module(name: str, *args: str) -> int:

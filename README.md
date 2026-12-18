@@ -21,6 +21,17 @@ fake-webcam sound play airhorn        # the soundboard: ~/.local/share/fake-webc
 fake-webcam stop                      # stop all sounds
 ```
 
+### Tray
+
+`fake-webcam tray` puts an icon in the panel (waybar's `tray` module, KDE...): click it for
+the popup, right-click for the quick actions. Its colour says what the webcam shows (green:
+the camera, orange: something else, red: an error, grey: no daemon), a red dot that the
+microphone is muted, a blue one that a sound plays.
+
+To start it with the session: `systemctl --user enable --now fake-webcam-tray.service`
+(needs `graphical-session.target`, e.g. sway started with `systemctl --user` integration),
+or `exec fake-webcam tray` in your sway config.
+
 The daemon speaks [Varlink](https://varlink.org/): `varlinkctl introspect unix:$XDG_RUNTIME_DIR/fake-webcam.sock`.
 
 ## Layout
@@ -35,6 +46,6 @@ Everything goes through [mise](https://mise.jdx.dev/): `mise tasks` lists what's
 ```sh
 mise run sync          # install dependencies
 mise run module:load   # load v4l2loopback (/dev/video10, "Fake Webcam")
-mise run dev           # daemon + client, all state in .dev/ (asks for the camera)
+mise run dev           # daemon + tray, all state in .dev/ (asks for the camera)
 mise run arch:install  # build & install the Arch package
 ```

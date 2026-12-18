@@ -1,0 +1,12 @@
+[Unit]
+Description=Fake Webcam tray icon
+PartOf=graphical-session.target
+After=graphical-session.target
+Wants=fake-webcam.socket
+
+[Service]
+ExecStart=/usr/bin/fake-webcam tray
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

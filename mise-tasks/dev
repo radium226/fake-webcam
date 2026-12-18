@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Run the daemon and a client together, everything in .dev/ (Ctrl+C stops both)"
+#MISE description="Run the daemon and the tray together, everything in .dev/ (Ctrl+C stops both)"
 #MISE dir="{{config_root}}/app"
 #
 # Environment:
 #   FAKE_WEBCAM_CAMERA   the real camera (else `camera = ...` in .dev/config.toml, else we ask)
 #   FAKE_WEBCAM_DEVICE   where to write (default: /dev/video10 if it exists, else "preview")
-#   FAKE_WEBCAM_CLIENT   the client command (default: "status --watch")
+#   FAKE_WEBCAM_CLIENT   the client command (default: "tray"; e.g. "status --watch")
 set -euo pipefail
 
 mkdir -p "${FAKE_WEBCAM_HOME}"
@@ -51,4 +51,4 @@ until [[ -S "${FAKE_WEBCAM_HOME}/run/fake-webcam.sock" ]]; do
   sleep 0.1
 done
 # shellcheck disable=SC2086 # The client command is meant to be split.
-uv run fake-webcam ${FAKE_WEBCAM_CLIENT:-status --watch}
+uv run fake-webcam ${FAKE_WEBCAM_CLIENT:-tray}

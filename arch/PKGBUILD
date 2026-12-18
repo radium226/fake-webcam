@@ -33,9 +33,10 @@ source=(
   'fake-webcam.modules-load.conf'
   'fake-webcam.service'
   'fake-webcam.socket'
+  'fake-webcam-tray.service'
   'fake-webcam-tray.desktop'
 )
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 build() {
   uv build --wheel --out-dir "${srcdir}/dist" "${startdir}/../app"
@@ -48,5 +49,6 @@ package() {
   install -Dm644 fake-webcam.modules-load.conf "${pkgdir}/usr/lib/modules-load.d/fake-webcam.conf"
   install -Dm644 fake-webcam.service "${pkgdir}/usr/lib/systemd/user/fake-webcam.service"
   install -Dm644 fake-webcam.socket "${pkgdir}/usr/lib/systemd/user/fake-webcam.socket"
+  install -Dm644 fake-webcam-tray.service "${pkgdir}/usr/lib/systemd/user/fake-webcam-tray.service"
   install -Dm644 fake-webcam-tray.desktop "${pkgdir}/usr/share/applications/fake-webcam-tray.desktop"
 }
