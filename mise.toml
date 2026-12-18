@@ -29,28 +29,6 @@ description = "Format the code"
 dir = "app"
 run = ["uv run ruff check --fix .", "uv run ruff format ."]
 
-[tasks.dev]
-description = "Run the daemon and a client together, everything in .dev/ (Ctrl+C stops both)"
-dir = "app"
-run = """
-#!/usr/bin/env bash
-set -euo pipefail
-mkdir -p "${FAKE_WEBCAM_HOME}"
-# Write to the loopback device if the module is loaded, else to a preview window.
-device="${FAKE_WEBCAM_DEVICE:-preview}"
-if [[ -z "${FAKE_WEBCAM_DEVICE:-}" && -e /dev/video10 ]]; then device=/dev/video10; fi
-
-uv run fake-webcam -v daemon --device "${device}" &
-daemon_pid=$!
-trap 'kill "${daemon_pid}" 2>/dev/null; wait "${daemon_pid}" 2>/dev/null || true' EXIT
-
-until [[ -S "${FAKE_WEBCAM_HOME}/run/fake-webcam.sock" ]]; do
-  kill -0 "${daemon_pid}" 2>/dev/null || { echo "The daemon died" >&2; exit 1; }
-  sleep 0.1
-done
-uv run fake-webcam ${FAKE_WEBCAM_CLIENT:-status --watch}
-"""
-
 [tasks.daemon]
 description = "Run the daemon in the foreground (in .dev/)"
 dir = "app"

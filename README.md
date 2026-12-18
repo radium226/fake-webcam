@@ -16,6 +16,6 @@ Everything goes through [mise](https://mise.jdx.dev/): `mise tasks` lists what's
 ```sh
 mise run sync          # install dependencies
 mise run module:load   # load v4l2loopback (/dev/video10, "Fake Webcam")
-mise run daemon        # run the daemon in the foreground
+mise run dev           # daemon + client, all state in .dev/ (asks for the camera)
 mise run arch:install  # build & install the Arch package
 ```

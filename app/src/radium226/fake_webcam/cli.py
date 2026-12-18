@@ -139,8 +139,17 @@ def show_image(path: Path) -> None:
 
 @main.command()
 @click.argument("path", required=False)
-def camera(path: str | None) -> None:
+@click.option("--local", is_flag=True, help="List the cameras of this machine, without the daemon.")
+def camera(path: str | None, local: bool) -> None:
     """List the real cameras, or pick one by PATH."""
+    if local:
+        from .video.devices import list_cameras
+
+        if path:
+            raise click.UsageError("--local only lists cameras")
+        for d in list_cameras():
+            click.echo(f"{d.path}\t{d.name}")
+        return
 
     async def action(client: FakeWebcamClient) -> None:
         if path:

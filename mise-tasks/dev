@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#MISE description="Run the daemon and a client together, everything in .dev/ (Ctrl+C stops both)"
+#MISE dir="{{config_root}}/app"
+#
+# Environment:
+#   FAKE_WEBCAM_CAMERA   the real camera (else `camera = ...` in .dev/config.toml, else we ask)
+#   FAKE_WEBCAM_DEVICE   where to write (default: /dev/video10 if it exists, else "preview")
+#   FAKE_WEBCAM_CLIENT   the client command (default: "status --watch")
+set -euo pipefail
+
+mkdir -p "${FAKE_WEBCAM_HOME}"
+
+# Write to the loopback device if the module is loaded, else to a preview window.
+device="${FAKE_WEBCAM_DEVICE:-preview}"
+if [[ -z "${FAKE_WEBCAM_DEVICE:-}" && -e /dev/video10 ]]; then device=/dev/video10; fi
+
+camera_args=()
+if [[ -n "${FAKE_WEBCAM_CAMERA:-}" ]]; then
+  camera_args=(--camera "${FAKE_WEBCAM_CAMERA}")
+elif ! grep -qs '^[[:space:]]*camera[[:space:]]*=' "${FAKE_WEBCAM_HOME}/config.toml"; then
+  mapfile -t cameras < <(uv run -q fake-webcam camera --local)
+  if (( ${#cameras[@]} == 0 )); then
+    echo "No camera found" >&2
+  elif (( ${#cameras[@]} == 1 )) || [[ ! -t 0 ]]; then
+    camera_args=(--camera "${cameras[0]%%$'\t'*}")
+  else
+    echo "Which camera? (set FAKE_WEBCAM_CAMERA to skip this)"
+    PS3="Camera: "
+    select choice in "${cameras[@]//$'\t'/  }"; do
+      [[ -n "${choice}" ]] && break
+    done
+    camera_args=(--camera "${choice%%  *}")
+  fi
+fi
+echo "Using camera ${camera_args[1]:-from .dev/config.toml}, writing to ${device}"
+
+rm -f "${FAKE_WEBCAM_HOME}/run/fake-webcam.sock"
+uv run fake-webcam -v daemon --device "${device}" "${camera_args[@]}" &
+daemon_pid=$!
+stop_daemon() {
+  kill "${daemon_pid}" 2>/dev/null || true
+  wait "${daemon_pid}" 2>/dev/null || true
+}
+trap stop_daemon EXIT
+# Bash skips the EXIT trap when killed by a signal: turn signals into an exit.
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+until [[ -S "${FAKE_WEBCAM_HOME}/run/fake-webcam.sock" ]]; do
+  kill -0 "${daemon_pid}" 2>/dev/null || { echo "The daemon died" >&2; exit 1; }
+  sleep 0.1
+done
+# shellcheck disable=SC2086 # The client command is meant to be split.
+uv run fake-webcam ${FAKE_WEBCAM_CLIENT:-status --watch}
