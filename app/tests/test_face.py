@@ -15,8 +15,10 @@ from radium226.fake_webcam.effects.compositor import Compositor
 from radium226.fake_webcam.effects.face import (
     ARCFACE_TEMPLATE,
     SWAP_SIZE,
+    FaceParser,
     FaceSwap,
     NoFaceError,
+    _parser_input,
     alignment,
     feather_mask,
     mouth_mask,
@@ -249,3 +251,54 @@ def test_mouth_setting() -> None:
     assert Effects.from_json({"background": "none"}).mouth == 0
     with pytest.raises(ValueError):
         Effects(mouth=101)
+
+
+@pytest.fixture(scope="session")
+def parser(models: Path) -> FaceParser:
+    effect_models.ensure(models, effect_models.BISENET)
+    return FaceParser(models, gpu=True)
+
+
+def test_parser_gives_a_soft_mask(parser: FaceParser) -> None:
+    mask = parser.mouth(noise(6), LANDMARKS, SWAP_SIZE)
+    assert mask.shape == (SWAP_SIZE, SWAP_SIZE) and mask.dtype == np.float32
+    assert 0 <= mask.min() and mask.max() <= 1
+
+
+def test_parser_on_gpu_matches_cpu(parser: FaceParser) -> None:
+    if parser._cupy is None:
+        pytest.skip("No CUDA")
+    crop = cv2.warpAffine(noise(7), alignment(LANDMARKS, 512), (512, 512))
+    on_cpu = parser._on_cpu(_parser_input(crop))
+    # Float rounding differs on the GPU: a few pixels on the edge may flip.
+    assert (parser._on_gpu(crop) != on_cpu).mean() < 0.001
+
+
+def test_parser_input_is_imagenet_normalized() -> None:
+    crop = np.random.default_rng(0).integers(0, 256, (8, 8, 3), dtype=np.uint8)
+    expected = (crop[:, :, ::-1] / 255 - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
+    assert np.allclose(_parser_input(crop)[0].transpose(1, 2, 0), expected, atol=1e-5)
+
+
+def test_real_mouth_uses_the_parser(swap: FaceSwap) -> None:
+    """With the parser, where your mouth shows is where it says your mouth is."""
+
+    class Parser:
+        def mouth(self, frame: np.ndarray, landmarks: np.ndarray, size: int) -> np.ndarray:
+            mask = np.zeros((size, size), np.float32)
+            mask[90:110, 40:90] = 1  # "Your mouth".
+            return mask
+
+    frame = noise(8)
+    rng = np.random.default_rng(0)
+    identity = rng.standard_normal((1, 512)).astype(np.float32)
+    identity /= np.linalg.norm(identity)
+    matrix = alignment(LANDMARKS, SWAP_SIZE)
+    inverse = cv2.invertAffineTransform(matrix)
+    x, y = (np.array([65, 100, 1.0]) @ inverse.T).astype(int)  # Middle of "your mouth".
+    try:
+        swap.mouth, swap.parser = 1.0, Parser()  # type: ignore[assignment]
+        out = swap.swap(frame, LANDMARKS, identity)
+    finally:
+        swap.mouth, swap.parser = 0.0, None
+    assert np.abs(out[y, x].astype(int) - frame[y, x]).max() <= 2

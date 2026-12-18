@@ -17,7 +17,7 @@ import numpy as np
 from ..model import Background, Effects
 from ..video.frame import Frame, Size
 from . import models
-from .face import FaceSwap, NoFaceError
+from .face import FaceParser, FaceSwap, NoFaceError
 from .matting import Matting
 from .models import EffectsUnavailable
 
@@ -137,6 +137,24 @@ class Compositor:
                 ),
             )
 
+    def _load_parser(self, face_swap: FaceSwap) -> None:
+        """Your exact mouth, for the real mouth; else, an ellipse around it."""
+        if face_swap.parser is not None:
+            return
+        try:
+            self._download(models.BISENET)
+            self._loading("Loading the mouth finder…")
+            parser = FaceParser(self._models_dir, gpu=self._gpu)
+        except EffectsUnavailable as e:
+            log.warning("No mouth finder (%s): the real mouth is an ellipse", e)
+            return
+        if parser.device != "cuda":  # 170 ms per frame: too slow.
+            log.warning("No GPU for the mouth finder: the real mouth is an ellipse")
+            return
+        log.info("Mouth finder on %s", parser.device)
+        with self._lock:
+            face_swap.parser = parser
+
     def _set_effects(self, effects: Effects) -> None:
         image = None
         if effects.background == Background.IMAGE:
@@ -161,6 +179,8 @@ class Compositor:
                 self._loading("Reading the face in the photo…")
                 with self._lock:  # Not while a frame is being swapped.
                     self._face_swap.set_photo(effects.face)
+        if effects.face is not None and effects.mouth and self._face_swap is not None:
+            self._load_parser(self._face_swap)
         with self._lock:
             self._effects, self._background_image = effects, image
             if self._face_swap is not None:

@@ -52,6 +52,15 @@ ARCFACE = Model(
     "f1f79dc3b0b79a69f94799af1fffebff09fbd78fd96a275fd8f0cbbea23270d1",
     166,
 )
+# BiSeNet face parsing (CelebAMask-HQ's 19 parts: skin, lips, mouth...), as
+# FaceFusion publishes it (MIT).
+BISENET = Model(
+    "bisenet_resnet_18.onnx",
+    "https://github.com/facefusion/facefusion-assets/releases/download/models-3.1.0/"
+    "bisenet_resnet_18.onnx",
+    "2218b6183c26ca5c83303232d682a536c670c13ea9695f716c777d1f244eefe9",
+    51,
+)
 # Half precision: 2.4× faster on the GPU (26 ms instead of 64 on an RTX 500).
 # But on CUDA, some identities overflow it (all NaN): those need the full one.
 INSWAPPER = Model(

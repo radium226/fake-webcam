@@ -86,6 +86,81 @@ def mouth_mask(mouth_corners: np.ndarray, size: int) -> np.ndarray:
     return cv2.GaussianBlur(mask, (kernel, kernel), 0)
 
 
+# The parser's parts that are the mouth: inside, upper lip, lower lip.
+MOUTH_PARTS = [11, 12, 13]
+OTHER_PARTS = [part for part in range(19) if part not in MOUTH_PARTS]
+PARSE_SIZE = 512
+# ImageNet's normalization, which the parser was trained with.
+PARSE_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+PARSE_STD = np.array([0.229, 0.224, 0.225], np.float32)
+# The same, as one multiply-add on 0-255 values.
+PARSE_SCALE = (1 / (255 * PARSE_STD)).astype(np.float32)
+PARSE_OFFSET = (-PARSE_MEAN / PARSE_STD).astype(np.float32)
+
+
+def _parser_input(crop: Frame) -> np.ndarray:
+    rgb = crop[:, :, ::-1].astype(np.float32)
+    return np.ascontiguousarray((rgb * PARSE_SCALE + PARSE_OFFSET).transpose(2, 0, 1)[None])
+
+
+class FaceParser:
+    """Where exactly your mouth is (lips, teeth, tongue): BiSeNet face parsing.
+
+    On CUDA, its input is prepared on the GPU and its large output (19 parts ×
+    512 × 512) stays there, read by CuPy: 8 ms per frame, instead of 22.
+    """
+
+    def __init__(self, models_dir: Path, *, gpu: bool) -> None:
+        self._session = models.session(models.ensure(models_dir, models.BISENET), gpu=gpu)
+        self._cupy: Any = None
+        if models.device(self._session) == "cuda":
+            try:
+                import cupy
+
+                self._cupy = cupy
+            except ImportError:
+                pass
+
+    @property
+    def device(self) -> str:
+        return models.device(self._session)
+
+    def mouth(self, frame: Frame, landmarks: np.ndarray, size: int) -> np.ndarray:
+        """Your mouth, in the size×size aligned crop: 0 to 1, soft edges."""
+        crop = cv2.warpAffine(frame, alignment(landmarks, PARSE_SIZE), (PARSE_SIZE,) * 2)
+        if self._cupy is not None:
+            mask = self._on_gpu(crop)
+        else:
+            mask = self._on_cpu(_parser_input(crop))
+        mask = cv2.resize(mask, (size, size), interpolation=cv2.INTER_AREA)
+        # A bit wider, then soft: no hard edge, and room for fast moves.
+        grow = max(1, size // 64)
+        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1,) * 2))
+        kernel = (size // 24) | 1
+        return cv2.GaussianBlur(mask, (kernel, kernel), 0)
+
+    def _on_cpu(self, blob: np.ndarray) -> np.ndarray:
+        parts = np.asarray(self._session.run(None, {"input": blob})[0])[0]
+        return (parts[MOUTH_PARTS].max(0) > parts[OTHER_PARTS].max(0)).astype(np.float32)
+
+    def _on_gpu(self, crop: Frame) -> np.ndarray:
+        cp = self._cupy
+        rgb = cp.asarray(crop)[:, :, ::-1].astype(cp.float32)
+        blob = cp.ascontiguousarray(
+            (rgb * cp.asarray(PARSE_SCALE) + cp.asarray(PARSE_OFFSET)).transpose(2, 0, 1)[None]
+        )
+        device = cp.cuda.Device().id
+        binding = self._session.io_binding()
+        binding.bind_input("input", "cuda", device, np.float32, list(blob.shape), blob.data.ptr)
+        binding.bind_output("output", "cuda", device)
+        self._session.run_with_iobinding(binding)
+        output = binding.get_outputs()[0]
+        shape = output.shape()
+        memory = cp.cuda.UnownedMemory(output.data_ptr(), int(np.prod(shape)) * 4, output)
+        parts = cp.ndarray(shape, cp.float32, cp.cuda.MemoryPointer(memory, 0))[0]
+        return (parts[MOUTH_PARTS].max(0) > parts[OTHER_PARTS].max(0)).astype(cp.float32).get()
+
+
 def feather_mask(size: int) -> np.ndarray:
     """Where the swapped face shows, in the aligned crop: the middle, soft edges."""
     mask = np.zeros((size, size), np.float32)
@@ -136,6 +211,8 @@ class FaceSwap:
         # How much of your real mouth shows through, 0 to 1: lips that are yours
         # (inswapper draws mouths soft and half closed).
         self.mouth = 0.0
+        # Where your mouth is, exactly; without it, an ellipse around it.
+        self.parser: FaceParser | None = None
         self.reset()
 
     @property
@@ -226,9 +303,13 @@ class FaceSwap:
             return frame
         mask = self._mask
         if self.mouth > 0:
-            corners = ordered(landmarks)[3:5]
-            in_crop = np.hstack([corners, np.ones((2, 1), np.float32)]) @ matrix.T
-            mask = mask * (1 - self.mouth * mouth_mask(in_crop, SWAP_SIZE))
+            if self.parser is not None:
+                mouth = self.parser.mouth(frame, landmarks, SWAP_SIZE)
+            else:
+                corners = ordered(landmarks)[3:5]
+                in_crop = np.hstack([corners, np.ones((2, 1), np.float32)]) @ matrix.T
+                mouth = mouth_mask(in_crop, SWAP_SIZE)
+            mask = mask * (1 - self.mouth * mouth)
         return paste(frame, face, mask, matrix)
 
 
