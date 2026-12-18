@@ -6,7 +6,6 @@ and reports through Qt signals, which Qt delivers in the UI thread.
 """
 
 import asyncio
-import contextlib
 import logging
 import threading
 from collections.abc import Awaitable, Callable
@@ -54,21 +53,28 @@ class Bridge(QObject):
         if self._thread.is_alive():
             self._loop.call_soon_threadsafe(self._stopping.set)
             self._thread.join(timeout=3)
+        # Late actions (sent while stopping) never started: don't leave them dangling.
+        for task in asyncio.all_tasks(self._loop):
+            task.cancel()
 
     def _run(self) -> None:
         asyncio.run(self._main(), loop_factory=lambda: self._loop)
 
     async def _main(self) -> None:
-        watching = asyncio.create_task(self._watch_forever())
+        watching = asyncio.create_task(self._watch_forever())  # noqa: F841 (keep a reference)
         await self._stopping.wait()
-        watching.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await watching
+        # The watch, and any action still in flight.
+        others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        for task in others:
+            task.cancel()
+        await asyncio.gather(*others, return_exceptions=True)
 
     # --- Actions (UI thread) -----------------------------------------------------
 
-    def do(self, action: Callable[[FakeWebcamClient], Awaitable[Any]]) -> Future[Any]:
+    def do(self, action: Callable[[FakeWebcamClient], Awaitable[Any]]) -> Future[Any] | None:
         """Run `action` with a fresh connection; failures go to `failed`."""
+        if self._stopping.is_set() or not self._thread.is_alive():
+            return None
 
         async def run() -> Any:
             try:
@@ -142,6 +148,6 @@ class Bridge(QObject):
                 if not e.error.endswith(".Unavailable"):
                     raise
                 self.microphone.emit(str(e.parameters.get("reason", "unavailable")))
-                # Nothing to watch, but stay around: the webcam watch tells
-                # us when the daemon goes away.
-                await asyncio.Event().wait()
+                # It may be starting: look again in a while (by reconnecting).
+                await asyncio.sleep(RECONNECT_EVERY * 2)
+                raise ConnectionError("Microphone unavailable") from e

@@ -56,6 +56,8 @@ def _format(status: Status) -> str:
     ]
     if status.error:
         lines.append(f"Error:     {status.error}")
+    if status.warning:
+        lines.append(f"Warning:   {status.warning}")
     return "\n".join(lines)
 
 

@@ -101,7 +101,7 @@ class Tray:
         tooltip = ["Fake Webcam: the daemon isn't running"]
         if self._connected and self._webcam is not None:
             webcam = self._webcam
-            if webcam.error:
+            if webcam.error or webcam.warning:
                 state = State.ERROR
             elif webcam.source.kind == SourceKind.CAMERA:
                 state = State.LIVE

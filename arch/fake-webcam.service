@@ -1,7 +1,11 @@
 [Unit]
 Description=Fake Webcam daemon
 Requires=fake-webcam.socket
-After=fake-webcam.socket pipewire.service pipewire-pulse.service
+After=fake-webcam.socket
+# WirePlumber decides once, when it first sees /dev/video10, whether it's a
+# camera: only if something writes to it then (v4l2loopback exclusive_caps).
+# So we start before it, and are "ready" once the first frame is written.
+Before=wireplumber.service
 
 [Service]
 Type=notify
@@ -9,4 +13,5 @@ ExecStart=/usr/bin/fake-webcam daemon
 Restart=on-failure
 
 [Install]
+WantedBy=default.target
 Also=fake-webcam.socket

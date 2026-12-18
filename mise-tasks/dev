@@ -12,7 +12,14 @@ mkdir -p "${FAKE_WEBCAM_HOME}"
 
 # Write to the loopback device if the module is loaded, else to a preview window.
 device="${FAKE_WEBCAM_DEVICE:-preview}"
-if [[ -z "${FAKE_WEBCAM_DEVICE:-}" && -e /dev/video10 ]]; then device=/dev/video10; fi
+if [[ -z "${FAKE_WEBCAM_DEVICE:-}" ]]; then
+  if [[ -e /dev/video10 ]]; then
+    device=/dev/video10
+  else
+    echo "⚠ No /dev/video10 (run \`mise run module:load\`): showing a preview window instead." >&2
+    echo "  Apps won't see the fake webcam." >&2
+  fi
+fi
 
 camera_args=()
 if [[ -n "${FAKE_WEBCAM_CAMERA:-}" ]]; then

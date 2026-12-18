@@ -79,6 +79,8 @@ class Status:
     camera_open: bool
     consumers: int
     error: str | None = None
+    # Something that keeps apps from seeing the fake webcam, and how to fix it.
+    warning: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -94,6 +96,8 @@ class Status:
             data["camera"] = self.camera.to_json()
         if self.error is not None:
             data["error"] = self.error
+        if self.warning is not None:
+            data["warning"] = self.warning
         return data
 
     @classmethod
@@ -109,6 +113,7 @@ class Status:
             camera_open=data["cameraOpen"],
             consumers=data["consumers"],
             error=data.get("error"),
+            warning=data.get("warning"),
         )
 
 

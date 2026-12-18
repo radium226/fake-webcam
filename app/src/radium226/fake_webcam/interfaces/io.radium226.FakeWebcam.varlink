@@ -37,7 +37,9 @@ type Status (
   # How many apps are reading the fake webcam.
   consumers: int,
   # The last thing that went wrong, if any.
-  error: ?string
+  error: ?string,
+  # Something that keeps apps from seeing the fake webcam, and how to fix it.
+  warning: ?string
 )
 
 # The current status.

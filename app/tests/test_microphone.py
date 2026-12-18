@@ -237,7 +237,13 @@ def test_cleans_up_after_a_crash(home: Path) -> None:
         "load-module", "module-null-sink", f"sink_name={NAME}-mix",
         "sink_properties=node.hidden=true",
     )  # fmt: skip
-    with running_daemon(home):
+    with running_daemon(home) as socket:
+
+        async def wait_for_the_microphone() -> None:
+            async with await FakeWebcamClient.connect(socket) as client:
+                await client.microphone.status()
+
+        asyncio.run(wait_for_the_microphone())
         modules = pactl("list", "short", "modules")
         # Only the daemon's own (PipeWire may give it the leftover's index back).
         assert modules.count(f"sink_name={NAME}-mix") == 1

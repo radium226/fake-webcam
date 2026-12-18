@@ -1,6 +1,8 @@
 """The daemon: the video pipeline and the fake microphone, behind two Varlink interfaces."""
 
 import asyncio
+import contextlib
+import json
 import logging
 import signal
 from collections.abc import AsyncIterator, Callable
@@ -14,12 +16,13 @@ from .audio.microphone import FakeMicrophone
 from .config import Config, Paths
 from .model import Source
 from .varlink import Interface, InvalidParameter, Server, ServiceInfo, VarlinkError
-from .video.pipeline import NothingToLoopError, Pipeline
+from .video.pipeline import VIRTUAL_DEVICES, NothingToLoopError, Pipeline
 
 log = logging.getLogger(__name__)
 
 WEBCAM = "io.radium226.FakeWebcam"
 MICROPHONE = "io.radium226.FakeMicrophone"
+MICROPHONE_START_TIMEOUT = 10.0
 
 
 def interface_description(name: str) -> str:
@@ -125,6 +128,7 @@ class FakeMicrophoneService:
         self._unavailable = unavailable
         self._notifier = notifier
         self._sound_volume = sound_volume
+        self._attached = asyncio.Event()
 
     def interface(self) -> Interface:
         return Interface(
@@ -145,47 +149,54 @@ class FakeMicrophoneService:
             },
         )
 
-    @property
-    def _mic(self) -> FakeMicrophone:
+    def attach(self, microphone: FakeMicrophone | None, unavailable: str) -> None:
+        """The fake microphone starts after the daemon is ready."""
+        self._microphone, self._unavailable = microphone, unavailable
+        self._attached.set()
+
+    async def _mic(self) -> FakeMicrophone:
+        # Calls made while the microphone starts wait for it.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._attached.wait(), MICROPHONE_START_TIMEOUT)
         if self._microphone is None:
             raise VarlinkError(f"{MICROPHONE}.Unavailable", {"reason": self._unavailable})
         return self._microphone
 
     async def get_status(self, _: dict[str, Any]) -> dict[str, Any]:
-        return {"status": self._mic.status().to_json()}
+        return {"status": (await self._mic()).status().to_json()}
 
     async def watch(self, _: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-        mic = self._mic
+        mic = await self._mic()
         async for reply in self._notifier.watch(lambda: mic.status().to_json()):
             yield reply
 
     async def list_microphones(self, _: dict[str, Any]) -> dict[str, Any]:
-        return {"microphones": [m.to_json() for m in await self._mic.microphones()]}
+        return {"microphones": [m.to_json() for m in await (await self._mic()).microphones()]}
 
     async def set_microphone(self, parameters: dict[str, Any]) -> dict[str, Any]:
         name = _get(parameters, "name", str)
         try:
-            await self._mic.set_microphone(name)
+            await (await self._mic()).set_microphone(name)
         except LookupError as e:
             raise VarlinkError(f"{MICROPHONE}.MicrophoneNotFound", {"name": name}) from e
         return {}
 
     async def set_muted(self, parameters: dict[str, Any]) -> dict[str, Any]:
-        await self._mic.set_muted(_get(parameters, "muted", bool))
+        await (await self._mic()).set_muted(_get(parameters, "muted", bool))
         return {}
 
     async def set_volume(self, parameters: dict[str, Any]) -> dict[str, Any]:
-        await self._mic.set_volume(float(_get(parameters, "volume", (int, float))))
+        await (await self._mic()).set_volume(float(_get(parameters, "volume", (int, float))))
         return {}
 
     async def set_monitor(self, parameters: dict[str, Any]) -> dict[str, Any]:
-        await self._mic.set_monitor(_get(parameters, "monitor", bool))
+        await (await self._mic()).set_monitor(_get(parameters, "monitor", bool))
         return {}
 
     async def play(self, parameters: dict[str, Any]) -> dict[str, Any]:
         path = _get(parameters, "path", str)
         try:
-            playback_id = await self._mic.play(
+            playback_id = await (await self._mic()).play(
                 Path(path).expanduser(),
                 volume=float(v) if (v := parameters.get("volume")) is not None else 1.0,
                 loop=bool(parameters.get("loop")),
@@ -198,18 +209,18 @@ class FakeMicrophoneService:
     async def stop(self, parameters: dict[str, Any]) -> dict[str, Any]:
         playback_id = parameters.get("id")
         try:
-            await self._mic.stop_playback(playback_id)
+            await (await self._mic()).stop_playback(playback_id)
         except LookupError as e:
             raise VarlinkError(f"{MICROPHONE}.PlaybackNotFound", {"id": playback_id}) from e
         return {}
 
     async def list_sounds(self, _: dict[str, Any]) -> dict[str, Any]:
-        return {"sounds": [s.to_json() for s in self._mic.sounds()]}
+        return {"sounds": [s.to_json() for s in (await self._mic()).sounds()]}
 
     async def play_sound(self, parameters: dict[str, Any]) -> dict[str, Any]:
         name = _get(parameters, "name", str)
         try:
-            return {"id": await self._mic.play_sound(name, self._sound_volume)}
+            return {"id": await (await self._mic()).play_sound(name, self._sound_volume)}
         except LookupError as e:
             raise VarlinkError(f"{MICROPHONE}.SoundNotFound", {"name": name}) from e
 
@@ -246,13 +257,49 @@ async def _start_microphone(
     return microphone, ""
 
 
+WIREPLUMBER_HINT = (
+    "PipeWire doesn't see {device} as a camera (WirePlumber looked at it before we wrote "
+    "to it), so Firefox and others can't use it: run `systemctl --user restart wireplumber`"
+)
+CHECK_VISIBLE_EVERY = 10.0
+
+
+async def _pipewire_cameras() -> set[str] | None:
+    """The V4L2 devices PipeWire offers as cameras, or None if we can't tell."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "pw-dump", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+    except FileNotFoundError:
+        return None
+    stdout, _ = await process.communicate()
+    if process.returncode != 0:
+        return None
+    paths = set()
+    for item in json.loads(stdout or b"[]"):
+        props = (item.get("info") or {}).get("props") or {}
+        if props.get("media.class") == "Video/Source" and props.get("api.v4l2.path"):
+            paths.add(props["api.v4l2.path"])
+    return paths
+
+
+async def _check_visible(pipeline: Pipeline, device: str) -> None:
+    """Warn when WirePlumber missed the fake webcam (see the systemd unit)."""
+    while True:
+        cameras = await _pipewire_cameras()
+        if cameras is not None:
+            visible = device in cameras
+            if not visible:
+                log.warning(WIREPLUMBER_HINT.format(device=device))
+            pipeline.set_warning(None if visible else WIREPLUMBER_HINT.format(device=device))
+        await asyncio.sleep(CHECK_VISIBLE_EVERY)
+
+
 async def run(config: Config, paths: Paths) -> None:
     loop = asyncio.get_running_loop()
     notifier = Notifier(loop)
     pipeline = Pipeline(config, on_change=notifier.changed)
-    microphone, unavailable = await _start_microphone(config, paths, notifier)
-    if microphone is not None:
-        pipeline.audio_sink = microphone.sounds_sink
+    microphone_service = FakeMicrophoneService(None, "Starting", notifier, config.sound_volume)
 
     server = Server(
         ServiceInfo(
@@ -263,9 +310,7 @@ async def run(config: Config, paths: Paths) -> None:
         ),
         [
             FakeWebcamService(pipeline, notifier).interface(),
-            FakeMicrophoneService(
-                microphone, unavailable, notifier, config.sound_volume
-            ).interface(),
+            microphone_service.interface(),
         ],
     )
 
@@ -281,13 +326,29 @@ async def run(config: Config, paths: Paths) -> None:
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    systemd.notify("READY=1")
     log.info("Writing to %s (%dx%d@%d)", config.device, config.width, config.height, config.fps)
+    # Ready once the device has a writer: WirePlumber (ordered after us) then
+    # sees a camera, not an output-only device.
+    if not await asyncio.to_thread(pipeline.first_frame.wait, 5):
+        log.warning("Nothing written to %s yet", config.device)
+    systemd.notify("READY=1")
+
+    microphone, unavailable = await _start_microphone(config, paths, notifier)
+    microphone_service.attach(microphone, unavailable)
+    if microphone is not None:
+        pipeline.audio_sink = microphone.sounds_sink
+    notifier.changed()
+
+    checking = None
+    if config.device not in VIRTUAL_DEVICES:
+        checking = asyncio.create_task(_check_visible(pipeline, config.device))
 
     await stop.wait()
     log.info("Stopping")
     systemd.notify("STOPPING=1")
     serving.cancel()
+    if checking is not None:
+        checking.cancel()
     await asyncio.to_thread(pipeline.stop)
     if microphone is not None:
         await microphone.stop()

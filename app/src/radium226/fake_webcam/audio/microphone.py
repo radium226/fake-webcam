@@ -75,6 +75,7 @@ class FakeMicrophone:
         self._lock = asyncio.Lock()
         self._poller: asyncio.Task[None] | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        self._stopping = False
 
     # --- Lifecycle -------------------------------------------------------------
 
@@ -128,12 +129,17 @@ class FakeMicrophone:
         log.info("Fake microphone %s ready (real one: %s)", self.source, self._microphone)
 
     async def stop(self) -> None:
+        # From now on, nothing opens anything (a player ending would reopen
+        # the real microphone, for instance).
+        self._stopping = True
         if self._poller is not None:
             self._poller.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poller
         for player in list(self._players.values()):
             await self._kill(player)
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
         await self._close_loopback()
         await self._close_monitor()
         for index in reversed(self._modules):
@@ -301,6 +307,8 @@ class FakeMicrophone:
 
     async def _update(self) -> bool:
         """Open or close the real microphone depending on who listens. Under the lock."""
+        if self._stopping:
+            return False
         now = time.monotonic()
         consumers = sum(
             1 for o in await pulse.source_outputs() if o.get("source") == self._source_index

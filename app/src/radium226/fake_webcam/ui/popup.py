@@ -248,6 +248,8 @@ class Popup(QWidget):
         text = f"Showing <b>{what}</b> to {apps} · camera {camera}"
         if status.error:
             text += f"<br><span style='color:#f85149'>{status.error}</span>"
+        if status.warning:
+            text += f"<br><span style='color:#f0883e'>⚠ {status.warning}</span>"
         self._webcam_label.setText(text)
         self._sync_source()
         self._select(self._camera_combo, status.camera.path if status.camera else None)

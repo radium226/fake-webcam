@@ -58,6 +58,9 @@ class Pipeline:
         self._error: str | None = None
         # Where video files play their sound: the fake microphone's mix, if any.
         self.audio_sink: str | None = None
+        # Set once a frame has been written to the device (or the preview).
+        self.first_frame = threading.Event()
+        self._warning: str | None = None
 
     # --- Control (any thread) ------------------------------------------------
 
@@ -80,7 +83,14 @@ class Pipeline:
                 camera_open=self._feed is not None,
                 consumers=len(self._readers),
                 error=self._error,
+                warning=self._warning,
             )
+
+    def set_warning(self, warning: str | None) -> None:
+        with self._lock:
+            changed, self._warning = warning != self._warning, warning
+        if changed:
+            self._on_change()
 
     def cameras(self) -> list[Camera]:
         return [Camera(d.path, d.name) for d in devices.list_cameras()]
@@ -246,6 +256,7 @@ class Pipeline:
         writer = self._writer = self._writer or self._make_writer()
         try:
             writer.write(frame)
+            self.first_frame.set()
         except BrokenPipeError:
             self._writer = None
 
