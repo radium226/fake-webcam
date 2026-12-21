@@ -17,7 +17,8 @@ from . import __version__, logs, systemd
 from .audio import pulse
 from .audio.microphone import FakeMicrophone
 from .config import Config, Paths
-from .effects.compositor import Compositor, EffectsUnavailable, NoFaceError
+from .effects.compositor import Compositor, EffectsUnavailable, NoFaceError, UnknownSmileyError
+from .effects.smiley import is_image_path
 from .model import Effects, Source
 from .varlink import Interface, InvalidParameter, Server, ServiceInfo, VarlinkError
 from .video.pipeline import VIRTUAL_DEVICES, NothingToLoopError, Pipeline
@@ -121,8 +122,11 @@ class FakeWebcamService:
             raise VarlinkError(f"{WEBCAM}.EffectsUnavailable", {"reason": str(e)}) from e
         except NoFaceError as e:
             raise VarlinkError(f"{WEBCAM}.NoFaceInPhoto", {"path": e.path}) from e
+        except UnknownSmileyError as e:
+            raise VarlinkError(f"{WEBCAM}.UnknownSmiley", {"smiley": e.smiley}) from e
         except ValueError as e:
-            unreadable = [effects.background_image, effects.face]
+            smiley = effects.smiley if effects.smiley and is_image_path(effects.smiley) else None
+            unreadable = [effects.background_image, effects.face, smiley]
             path = next((p for p in unreadable if p and not Path(p).expanduser().is_file()), None)
             raise VarlinkError(f"{WEBCAM}.FileNotFound", {"path": path or str(e)}) from e
         save_effects(self._effects_file, effects)

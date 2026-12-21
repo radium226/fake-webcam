@@ -1,4 +1,5 @@
-"""Effects on the camera's frames: face swap, background (blur or image), mirror, banner.
+"""Effects on the camera's frames: face swap, background (blur or image), smiley, mirror,
+banner.
 
 The blend of person and background runs on the GPU with CuPy when it can,
 else with NumPy: CuPy has NumPy's API, so it's the same code (`xp`).
@@ -20,6 +21,7 @@ from . import models
 from .face import SWAPPERS, FaceParser, FaceSwap, NoFaceError
 from .matting import Matting
 from .models import EffectsUnavailable
+from .smiley import Smiley, UnknownSmileyError
 
 log = logs.get(__name__)
 
@@ -83,6 +85,7 @@ class Compositor:
         self._background_image: Frame | None = None
         self._matting: Matting | None = None
         self._face_swap: FaceSwap | None = None
+        self._smiley: Smiley | None = None
         # One change of effects at a time: models load once, even if asked twice.
         self._changing = threading.Lock()
         # What's being loaded, for the status ("Downloading ... 34 / 265 MB").
@@ -225,6 +228,14 @@ class Compositor:
                     self._face_swap.set_photo(effects.face)
         if effects.face is not None and self._face_swap is not None:
             self._load_parser(self._face_swap)
+        if effects.smiley is not None:
+            if self._smiley is None:
+                self._download(models.YUNET)
+                self._smiley = Smiley(self._models_dir)
+            if self._smiley.smiley != effects.smiley:
+                # Can download the emoji's picture: a few kilobytes.
+                with self._step("Getting the smiley…", "smiley.loaded", smiley=effects.smiley):
+                    self._smiley.set_smiley(effects.smiley)
         with self._lock:
             self._effects, self._background_image = effects, image
             if self._face_swap is not None:
@@ -237,6 +248,8 @@ class Compositor:
             self._matting.reset()
         if self._face_swap is not None:
             self._face_swap.reset()
+        if self._smiley is not None:
+            self._smiley.reset()
 
     def apply(self, frame: Frame, *, person: bool) -> Frame:
         """`person`: whether the frame is the camera (else, only text applies)."""
@@ -245,10 +258,17 @@ class Compositor:
             effects, image = self._effects, self._background_image
             if person and effects.face is not None and self._face_swap is not None:
                 frame = self._face_swap.apply(frame)
+            if person and effects.smiley is not None and self._smiley is not None:
+                smiley: Smiley | None = self._smiley
+            else:
+                smiley = None
         if person:
             if effects.background != Background.NONE and self._matting is not None:
                 background = image if image is not None else blur(frame, effects.blur)
                 frame = self._blend(frame, background, self._matting.alpha(frame))
+            # Over the background: all of it shows, even past your hair.
+            if smiley is not None:
+                frame = smiley.apply(frame)
             if effects.mirror:
                 frame = frame[:, ::-1]
         if effects.text:
@@ -267,4 +287,12 @@ class Compositor:
         return out.get() if xp is not np else out
 
 
-__all__ = ["Compositor", "EffectsUnavailable", "NoFaceError", "blur", "banner", "cover"]
+__all__ = [
+    "Compositor",
+    "EffectsUnavailable",
+    "NoFaceError",
+    "UnknownSmileyError",
+    "blur",
+    "banner",
+    "cover",
+]

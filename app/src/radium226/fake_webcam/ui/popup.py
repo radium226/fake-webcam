@@ -44,6 +44,8 @@ VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi);;All files (*)"
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)"
 AUDIO_FILTER = "Audio (*.mp3 *.ogg *.oga *.opus *.flac *.wav *.m4a);;All files (*)"
 SOUND_COLUMNS = 3
+# The smileys one click away (any other emoji: `fake-webcam effects --smiley`).
+SMILEYS = ["😀", "😎", "😂", "🙂", "😉", "🤓", "🥸", "😴", "🤡", "🤖", "👽", "💀", "🐶", "🐱", "🐵"]
 
 
 class Popup(QWidget):
@@ -214,6 +216,22 @@ class Popup(QWidget):
         row.addWidget(self._mouth)
         layout.addLayout(row)
 
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Smiley"))
+        self._smiley = QComboBox(toolTip="A smiley over your head, turning with it")
+        self._smiley.addItem("None", None)
+        for smiley in SMILEYS:
+            self._smiley.addItem(smiley, smiley)
+        self._smiley.activated.connect(
+            lambda: self._change_effects(smiley=self._smiley.currentData())
+        )
+        row.addWidget(self._smiley, 1)
+        image = QPushButton("Image…")
+        image.setToolTip("Your own smiley: an image, best round, with transparency")
+        image.clicked.connect(self._pick_smiley)
+        row.addWidget(image)
+        layout.addLayout(row)
+
         self._effects_label = QLabel()
         self._effects_label.setStyleSheet("color: gray")
         layout.addWidget(self._effects_label)
@@ -315,6 +333,10 @@ class Popup(QWidget):
         if path := self._open("Photo of the face", IMAGE_FILTER):
             self._change_effects(face=path)
 
+    def _pick_smiley(self) -> None:
+        if path := self._open("Smiley", IMAGE_FILTER):
+            self._change_effects(smiley=path)
+
     def _pick_background(self) -> None:
         if path := self._open("Background image", IMAGE_FILTER):
             self._change_effects(background=Background.IMAGE, background_image=path)
@@ -389,10 +411,17 @@ class Popup(QWidget):
         self._mouth.setEnabled(effects.face is not None)
         self._face_model.setCurrentIndex(max(0, self._face_model.findData(effects.face_model)))
         self._face_model.setEnabled(effects.face is not None)
+        index = self._smiley.findData(effects.smiley)
+        if index < 0:  # An image, or an emoji from the CLI.
+            assert effects.smiley is not None
+            label = Path(effects.smiley).name if "/" in effects.smiley else effects.smiley
+            self._smiley.addItem(label, effects.smiley)
+            index = self._smiley.count() - 1
+        self._smiley.setCurrentIndex(index)
         if not self._text.hasFocus():
             self._text.setText(effects.text or "")
         busy = effects.background != Background.NONE or effects.mirror or effects.text
-        busy = busy or effects.face
+        busy = busy or effects.face or effects.smiley
         if status.effects_loading:
             self._effects_label.setText(status.effects_loading)
         else:

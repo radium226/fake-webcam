@@ -264,6 +264,8 @@ class Effects:
     mouth: int = 0
     # The face swap model: hyperswap (256×256, sharper) or inswapper (128×128).
     face_model: str = "hyperswap"
+    # A smiley over your head, turning with it: an emoji ("😎") or an image's path.
+    smiley: str | None = None
 
     def __post_init__(self) -> None:
         if self.background == Background.IMAGE and not self.background_image:
@@ -290,6 +292,8 @@ class Effects:
         if self.mouth:
             data["mouth"] = self.mouth
         data["faceModel"] = self.face_model
+        if self.smiley:
+            data["smiley"] = self.smiley
         return data
 
     @classmethod
@@ -303,4 +307,5 @@ class Effects:
             face=data.get("face") or None,
             mouth=int(data.get("mouth", 0)),
             face_model=data.get("faceModel") or "hyperswap",
+            smiley=data.get("smiley") or None,
         )

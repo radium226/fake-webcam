@@ -67,6 +67,8 @@ def _format(status: Status) -> str:
         if effects.face:
             mouth = f", real mouth {effects.mouth}%" if effects.mouth else ""
             parts.append(f"face swapped with {effects.face} ({effects.face_model}{mouth})")
+        if effects.smiley:
+            parts.append(f"smiley {effects.smiley}")
         if effects.mirror:
             parts.append("mirror")
         if effects.text:
@@ -262,6 +264,11 @@ def show_image(path: Path) -> None:
     type=click.IntRange(0, 100),
     help="How much of your real mouth shows through the swapped face (0 to 100).",
 )
+@click.option(
+    "--smiley",
+    help="A smiley over your head, turning with it: an emoji (e.g. 😎) or an image file.",
+)
+@click.option("--no-smiley", is_flag=True, help="No smiley.")
 @click.option("--mirror/--no-mirror", default=None, help="Flip left and right.")
 @click.option("--text", help='A banner at the bottom ("" to remove it).')
 @click.option("--clear", is_flag=True, help="No effects at all.")
@@ -274,6 +281,8 @@ def effects(
     no_face: bool,
     face_model: str | None,
     mouth: int | None,
+    smiley: str | None,
+    no_smiley: bool,
     mirror: bool | None,
     text: str | None,
     clear: bool,
@@ -298,6 +307,11 @@ def effects(
             changes["mouth"] = mouth
         if face_model is not None:
             changes["face_model"] = face_model
+        if smiley:
+            # A file here: its path, for the daemon (elsewhere); else an emoji.
+            changes["smiley"] = str(Path(smiley).absolute()) if Path(smiley).is_file() else smiley
+        if no_smiley:
+            changes["smiley"] = None
         if strength is not None:
             changes["blur"] = strength
         if mirror is not None:

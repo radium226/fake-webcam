@@ -36,7 +36,10 @@ type Effects (
   mouth: ?int,
   # The face swap model: hyperswap (256×256, sharper, the default) or
   # inswapper (128×128).
-  faceModel: ?(hyperswap, inswapper)
+  faceModel: ?(hyperswap, inswapper),
+  # A smiley over your head, turning with it (nodding, shaking, tilting): an
+  # emoji (e.g. "😎", its Noto Emoji picture) or an image's path.
+  smiley: ?string
 )
 
 # A real camera.
@@ -100,6 +103,9 @@ error EffectsUnavailable (reason: string)
 
 # There's no face in the photo to swap with.
 error NoFaceInPhoto (path: string)
+
+# There's no picture for this emoji.
+error UnknownSmiley (smiley: string)
 
 # There's no camera recording to loop yet: show the camera to an app first.
 error NothingToLoop ()

@@ -18,6 +18,7 @@ fake-webcam show camera               # back to the real camera
 fake-webcam effects --blur            # blur your background (--background IMG, --mirror, --text BRB)
 fake-webcam effects --face young.jpg  # swap your face with the one in the photo (--no-face)
 fake-webcam effects --mouth 80        # let your real lips show through the swapped face
+fake-webcam effects --smiley 😎        # a smiley over your head, turning with it (or an image)
 fake-webcam mic mute                  # close the real microphone
 fake-webcam play music.mp3 --replace  # music instead of your voice
 fake-webcam sound play airhorn        # the soundboard: ~/.local/share/fake-webcam/sounds/
