@@ -40,7 +40,7 @@ from .bridge import Bridge
 
 log = logs.get(__name__)
 
-VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi);;All files (*)"
+VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi *.gif);;All files (*)"
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)"
 AUDIO_FILTER = "Audio (*.mp3 *.ogg *.oga *.opus *.flac *.wav *.m4a);;All files (*)"
 SOUND_COLUMNS = 3
@@ -152,6 +152,7 @@ class Popup(QWidget):
             (Background.NONE, "Real background"),
             (Background.BLUR, "Blur"),
             (Background.IMAGE, "Image…"),
+            (Background.VIDEO, "Video…"),
         ]:
             button = QPushButton(text, checkable=True)
             self._backgrounds.addButton(button)
@@ -165,12 +166,21 @@ class Popup(QWidget):
             lambda: self._change_effects(background=Background.BLUR)
         )
         self._background_buttons[Background.IMAGE].clicked.connect(self._pick_background)
+        self._background_buttons[Background.VIDEO].clicked.connect(self._pick_background_video)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Blur"))
         self._blur = QSlider(Qt.Orientation.Horizontal, minimum=1, maximum=100, value=25)
         self._blur.sliderReleased.connect(lambda: self._change_effects(blur=self._blur.value()))
         row.addWidget(self._blur)
+        self._loop_background = QCheckBox("Loop", checked=True)
+        self._loop_background.setToolTip(
+            "Loop the background video; else play it once, then keep its last frame"
+        )
+        self._loop_background.clicked.connect(
+            lambda checked: self._change_effects(background_loop=checked)
+        )
+        row.addWidget(self._loop_background)
         self._mirror = QCheckBox("Mirror")
         self._mirror.clicked.connect(lambda checked: self._change_effects(mirror=checked))
         row.addWidget(self._mirror)
@@ -340,7 +350,18 @@ class Popup(QWidget):
     def _pick_background(self) -> None:
         if path := self._open("Background image", IMAGE_FILTER):
             self._change_effects(background=Background.IMAGE, background_image=path)
-        elif self._webcam is not None and self._webcam.effects is not None:
+        else:
+            self._sync_background()
+
+    def _pick_background_video(self) -> None:
+        if path := self._open("Background video", VIDEO_FILTER):
+            self._change_effects(background=Background.VIDEO, background_video=path)
+        else:
+            self._sync_background()
+
+    def _sync_background(self) -> None:
+        """The button of the background in use (after a cancelled pick)."""
+        if self._webcam is not None and self._webcam.effects is not None:
             self._background_buttons[self._webcam.effects.background].setChecked(True)
 
     def _pick_audio(self) -> None:
@@ -404,6 +425,8 @@ class Popup(QWidget):
         if not self._blur.isSliderDown():
             self._blur.setValue(effects.blur)
         self._blur.setEnabled(effects.background == Background.BLUR)
+        self._loop_background.setChecked(effects.background_loop)
+        self._loop_background.setEnabled(effects.background == Background.VIDEO)
         self._mirror.setChecked(effects.mirror)
         self._face.setText(f"Face: {Path(effects.face).name}" if effects.face else "Your face")
         if not self._mouth.isSliderDown():

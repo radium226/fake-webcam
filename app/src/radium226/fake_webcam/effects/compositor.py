@@ -1,5 +1,5 @@
-"""Effects on the camera's frames: face swap, background (blur or image), smiley, mirror,
-banner.
+"""Effects on the camera's frames: face swap, background (blur, image or video), smiley,
+mirror, banner.
 
 The blend of person and background runs on the GPU with CuPy when it can,
 else with NumPy: CuPy has NumPy's API, so it's the same code (`xp`).
@@ -18,6 +18,7 @@ from .. import logs
 from ..model import Background, Effects
 from ..video.frame import Frame, Size
 from . import models
+from .background import BackgroundVideo
 from .face import SWAPPERS, FaceParser, FaceSwap, NoFaceError
 from .matting import Matting
 from .models import EffectsUnavailable
@@ -75,14 +76,19 @@ def banner(frame: Frame, text: str) -> Frame:
 
 
 class Compositor:
-    def __init__(self, size: Size, models_dir: Path, *, gpu: bool) -> None:
+    def __init__(
+        self, size: Size, models_dir: Path, *, gpu: bool, fps: int = 30, hwaccel: str = "none"
+    ) -> None:
         self._size = size
+        # For background videos: decoded at this rate, with this hardware.
+        self._fps, self._hwaccel = fps, hwaccel
         self._models_dir = models_dir
         self._gpu = gpu
         self._xp, self.compositing_device = _array_module(gpu)
         self._lock = threading.Lock()
         self._effects = Effects()
         self._background_image: Frame | None = None
+        self._background_video: BackgroundVideo | None = None
         self._matting: Matting | None = None
         self._face_swap: FaceSwap | None = None
         self._smiley: Smiley | None = None
@@ -174,6 +180,23 @@ class Compositor:
 
     def _set_effects(self, effects: Effects) -> None:
         image = None
+        video = self._background_video
+        if effects.background != Background.VIDEO:
+            video = None
+        elif (
+            video is None
+            or video.path != effects.background_video
+            or video.loop != effects.background_loop
+        ):
+            assert effects.background_video is not None
+            # Checked now (a file, with a video in it); played once shown.
+            video = BackgroundVideo(
+                effects.background_video,
+                loop=effects.background_loop,
+                size=self._size,
+                fps=self._fps,
+                hwaccel=self._hwaccel,
+            )
         if effects.background == Background.IMAGE:
             assert effects.background_image is not None
             raw = cv2.imread(str(Path(effects.background_image).expanduser()), cv2.IMREAD_COLOR)
@@ -238,8 +261,22 @@ class Compositor:
                     self._smiley.set_smiley(effects.smiley)
         with self._lock:
             self._effects, self._background_image = effects, image
+            old_video, self._background_video = self._background_video, video
             if self._face_swap is not None:
                 self._face_swap.mouth = effects.mouth / 100
+        if old_video is not None and old_video is not video:
+            old_video.close()
+
+    def pause(self) -> None:
+        """No app watches: stop what runs on its own (a background video)."""
+        if (video := self._background_video) is not None:
+            video.pause()
+
+    def close(self) -> None:
+        with self._lock:
+            video, self._background_video = self._background_video, None
+        if video is not None:
+            video.close()
 
     def reset(self) -> None:
         """A cut (new source, camera reopened): matting starts afresh."""
@@ -255,15 +292,19 @@ class Compositor:
         """`person`: whether the frame is the camera (else, only text applies)."""
         started = time.perf_counter()
         with self._lock:
-            effects, image = self._effects, self._background_image
+            effects, image, video = self._effects, self._background_image, self._background_video
             if person and effects.face is not None and self._face_swap is not None:
                 frame = self._face_swap.apply(frame)
             if person and effects.smiley is not None and self._smiley is not None:
                 smiley: Smiley | None = self._smiley
             else:
                 smiley = None
+        if video is not None and not person:  # Not behind a video, an image...
+            video.pause()
         if person:
             if effects.background != Background.NONE and self._matting is not None:
+                if video is not None:
+                    image = video.frame()  # None until its first frame.
                 background = image if image is not None else blur(frame, effects.blur)
                 frame = self._blend(frame, background, self._matting.alpha(frame))
             # Over the background: all of it shows, even past your hair.

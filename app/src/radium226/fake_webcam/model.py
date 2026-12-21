@@ -247,12 +247,16 @@ class Background(StrEnum):
     NONE = "none"
     BLUR = "blur"
     IMAGE = "image"
+    VIDEO = "video"
 
 
 @dataclass(frozen=True)
 class Effects:
     background: Background = Background.NONE
     background_image: str | None = None
+    # A video behind you, looped (or played once, then its last frame).
+    background_video: str | None = None
+    background_loop: bool = True
     # How blurry the background is, 1 to 100.
     blur: int = 25
     mirror: bool = False
@@ -270,6 +274,8 @@ class Effects:
     def __post_init__(self) -> None:
         if self.background == Background.IMAGE and not self.background_image:
             raise ValueError("An image background needs an image")
+        if self.background == Background.VIDEO and not self.background_video:
+            raise ValueError("A video background needs a video")
         if not 1 <= self.blur <= 100:
             raise ValueError("blur goes from 1 to 100")
         if not 0 <= self.mouth <= 100:
@@ -285,6 +291,10 @@ class Effects:
         }
         if self.background_image is not None:
             data["backgroundImage"] = self.background_image
+        if self.background_video is not None:
+            data["backgroundVideo"] = self.background_video
+        if not self.background_loop:
+            data["backgroundLoop"] = False
         if self.text:
             data["text"] = self.text
         if self.face:
@@ -301,6 +311,8 @@ class Effects:
         return cls(
             background=Background(data.get("background", "none")),
             background_image=data.get("backgroundImage"),
+            background_video=data.get("backgroundVideo"),
+            background_loop=bool(data.get("backgroundLoop", True)),
             blur=int(data.get("blur", 25)),
             mirror=bool(data.get("mirror", False)),
             text=data.get("text") or None,

@@ -257,6 +257,8 @@ class Pipeline:
                 self._close_feed()
                 if self._writer is not None:
                     self._writer.close()
+            if self.compositor is not None:
+                self.compositor.close()
 
     def _tick(self) -> bool:
         now = time.monotonic()
@@ -295,6 +297,8 @@ class Pipeline:
 
         if active and self.compositor is not None:
             frame = self.compositor.apply(frame, person=person)
+        elif self.compositor is not None:
+            self.compositor.pause()
         if fade_from is not None:
             progress = (now - fade_start) / self._config.transition
             if progress >= 1:

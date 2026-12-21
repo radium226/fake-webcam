@@ -126,7 +126,7 @@ class FakeWebcamService:
             raise VarlinkError(f"{WEBCAM}.UnknownSmiley", {"smiley": e.smiley}) from e
         except ValueError as e:
             smiley = effects.smiley if effects.smiley and is_image_path(effects.smiley) else None
-            unreadable = [effects.background_image, effects.face, smiley]
+            unreadable = [effects.background_image, effects.background_video, effects.face, smiley]
             path = next((p for p in unreadable if p and not Path(p).expanduser().is_file()), None)
             raise VarlinkError(f"{WEBCAM}.FileNotFound", {"path": path or str(e)}) from e
         save_effects(self._effects_file, effects)
@@ -425,7 +425,11 @@ async def run(config: Config, paths: Paths) -> None:
     notifier = Notifier(loop)
     pipeline = Pipeline(config, on_change=notifier.changed)
     pipeline.compositor = Compositor(
-        (config.width, config.height), paths.data_dir / "models", gpu=config.gpu
+        (config.width, config.height),
+        paths.data_dir / "models",
+        gpu=config.gpu,
+        fps=config.fps,
+        hwaccel=config.hwaccel,
     )
     pipeline.compositor.on_change = notifier.changed
     effects_file = paths.data_dir / "effects.json"

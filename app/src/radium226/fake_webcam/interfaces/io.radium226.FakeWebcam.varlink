@@ -19,10 +19,16 @@ type Source (
 
 # What's done to the camera's frames.
 type Effects (
-  # none, blur: a blurred background, image: an image as background.
-  background: (none, blur, image),
+  # none, blur: a blurred background, image: an image as background,
+  # video: a video as background.
+  background: (none, blur, image, video),
   # The background image (image).
   backgroundImage: ?string,
+  # The background video (video).
+  backgroundVideo: ?string,
+  # Loop the background video (default true); else play it once, then keep
+  # its last frame (video).
+  backgroundLoop: ?bool,
   # How blurry the background is, 1 to 100 (blur).
   blur: ?int,
   # Flip left and right.

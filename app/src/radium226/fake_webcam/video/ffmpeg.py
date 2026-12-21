@@ -24,13 +24,27 @@ def scale_filter(size: Size) -> str:
     )
 
 
-def has_audio(path: str) -> bool:
+def cover_filter(size: Size) -> str:
+    """Fill `size`, keeping the aspect ratio, cropping what's over."""
+    w, h = size
+    return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
+
+
+def _has_stream(path: str, kind: str) -> bool:
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+        ["ffprobe", "-v", "error", "-select_streams", kind, "-show_entries", "stream=index",
          "-of", "csv=p=0", path],
         capture_output=True, text=True,
     )  # fmt: skip
     return bool(result.stdout.strip())
+
+
+def has_audio(path: str) -> bool:
+    return _has_stream(path, "a")
+
+
+def has_video(path: str) -> bool:
+    return _has_stream(path, "v")
 
 
 def pulse_output(sink: str, stream_name: str) -> list[str]:
@@ -57,7 +71,9 @@ class FrameReader:
         on_frame: Callable[[Frame], None],
         on_end: Callable[[str | None], None] = lambda _: None,
         extra_outputs: list[str] | None = None,
+        video_filter: str | None = None,
     ) -> None:
+        """`video_filter`: how frames are fitted to `size` (default: letterboxed)."""
         self._size = size
         self._on_frame = on_frame
         self._on_end = on_end
@@ -67,7 +83,7 @@ class FrameReader:
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
             *input_args,
-            "-map", "0:v:0", "-vf", scale_filter(size), "-r", str(fps),
+            "-map", "0:v:0", "-vf", video_filter or scale_filter(size), "-r", str(fps),
             "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
             *(extra_outputs or []),
         ]  # fmt: skip

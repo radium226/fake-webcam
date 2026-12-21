@@ -64,6 +64,9 @@ def _format(status: Status) -> str:
             parts.append(f"blurred background ({effects.blur})")
         elif effects.background == Background.IMAGE:
             parts.append(f"background {effects.background_image}")
+        elif effects.background == Background.VIDEO:
+            once = "" if effects.background_loop else ", once"
+            parts.append(f"background video {effects.background_video}{once}")
         if effects.face:
             mouth = f", real mouth {effects.mouth}%" if effects.mouth else ""
             parts.append(f"face swapped with {effects.face} ({effects.face_model}{mouth})")
@@ -245,7 +248,12 @@ def show_image(path: Path) -> None:
 @click.option(
     "--background",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Put this image behind you.",
+    help="Put this image or video behind you.",
+)
+@click.option(
+    "--loop/--no-loop",
+    default=None,
+    help="Loop the background video (the default), or play it once and keep its last frame.",
 )
 @click.option("--no-background", is_flag=True, help="Keep the real background.")
 @click.option(
@@ -276,6 +284,7 @@ def effects(
     blur_: bool,
     strength: int | None,
     background: Path | None,
+    loop: bool | None,
     no_background: bool,
     face: Path | None,
     no_face: bool,
@@ -295,8 +304,17 @@ def effects(
         if blur_:
             changes["background"] = Background.BLUR
         if background is not None:
-            changes["background"] = Background.IMAGE
-            changes["background_image"] = str(background.absolute())
+            import cv2  # Not for every command: slow to import.
+
+            # (A GIF moves: as a video.)
+            if background.suffix.lower() != ".gif" and cv2.haveImageReader(str(background)):
+                changes["background"] = Background.IMAGE
+                changes["background_image"] = str(background.absolute())
+            else:  # A video: ffmpeg will tell.
+                changes["background"] = Background.VIDEO
+                changes["background_video"] = str(background.absolute())
+        if loop is not None:
+            changes["background_loop"] = loop
         if no_background:
             changes["background"] = Background.NONE
         if face is not None:
