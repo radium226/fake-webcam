@@ -17,7 +17,13 @@ from . import __version__, logs, systemd
 from .audio import pulse
 from .audio.microphone import FakeMicrophone
 from .config import Config, Paths
-from .effects.compositor import Compositor, EffectsUnavailable, NoFaceError, UnknownSmileyError
+from .effects.compositor import (
+    Compositor,
+    DownloadError,
+    EffectsUnavailable,
+    NoFaceError,
+    UnknownSmileyError,
+)
 from .effects.smiley import is_image_path
 from .model import Effects, Source
 from .varlink import Interface, InvalidParameter, Server, ServiceInfo, VarlinkError
@@ -124,6 +130,10 @@ class FakeWebcamService:
             raise VarlinkError(f"{WEBCAM}.NoFaceInPhoto", {"path": e.path}) from e
         except UnknownSmileyError as e:
             raise VarlinkError(f"{WEBCAM}.UnknownSmiley", {"smiley": e.smiley}) from e
+        except DownloadError as e:
+            raise VarlinkError(
+                f"{WEBCAM}.DownloadFailed", {"url": e.url, "reason": e.reason}
+            ) from e
         except ValueError as e:
             smiley = effects.smiley if effects.smiley and is_image_path(effects.smiley) else None
             unreadable = [effects.background_image, effects.background_video, effects.face, smiley]
@@ -430,6 +440,7 @@ async def run(config: Config, paths: Paths) -> None:
         gpu=config.gpu,
         fps=config.fps,
         hwaccel=config.hwaccel,
+        videos_dir=paths.data_dir / "videos",
     )
     pipeline.compositor.on_change = notifier.changed
     effects_file = paths.data_dir / "effects.json"

@@ -24,7 +24,8 @@ type Effects (
   background: (none, blur, image, video),
   # The background image (image).
   backgroundImage: ?string,
-  # The background video (video).
+  # The background video (video): a file, or a web address (YouTube...),
+  # downloaded once with yt-dlp.
   backgroundVideo: ?string,
   # Loop the background video (default true); else play it once, then keep
   # its last frame (video).
@@ -109,6 +110,9 @@ error EffectsUnavailable (reason: string)
 
 # There's no face in the photo to swap with.
 error NoFaceInPhoto (path: string)
+
+# The video at this address can't be downloaded.
+error DownloadFailed (url: string, reason: string)
 
 # There's no picture for this emoji.
 error UnknownSmiley (smiley: string)

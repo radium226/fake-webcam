@@ -17,6 +17,7 @@ fake-webcam show video talk.mp4       # a video (its sound goes to the microphon
 fake-webcam show camera               # back to the real camera
 fake-webcam effects --blur            # blur your background (--background IMG, --mirror, --text BRB)
 fake-webcam effects --background beach.mp4  # a video behind you, looped (--no-loop: once), or an image
+fake-webcam effects --background https://youtu.be/…  # a YouTube video (downloaded once, with yt-dlp)
 fake-webcam effects --face young.jpg  # swap your face with the one in the photo (--no-face)
 fake-webcam effects --mouth 80        # let your real lips show through the swapped face
 fake-webcam effects --smiley 😎        # a smiley over your head, turning with it (or an image)

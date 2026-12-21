@@ -242,13 +242,24 @@ def show_image(path: Path) -> None:
     _show(Source(SourceKind.IMAGE, path=str(path.absolute())))
 
 
+def _background(value: str | None) -> Path | str | None:
+    """A web address as it is, else an existing file."""
+    if value is None or value.startswith(("http://", "https://")):
+        return value
+    path = Path(value)
+    if not path.is_file():
+        raise click.BadParameter(f"No such file: {value}")
+    return path
+
+
 @main.command()
 @click.option("--blur", "blur_", is_flag=True, help="Blur the background.")
 @click.option("--strength", type=click.IntRange(1, 100), help="How blurry (1 to 100).")
 @click.option(
     "--background",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Put this image or video behind you.",
+    metavar="FILE|URL",
+    callback=lambda _, __, value: _background(value),
+    help="Put this image or video behind you; or a video from the web (YouTube..., with yt-dlp).",
 )
 @click.option(
     "--loop/--no-loop",
@@ -283,7 +294,7 @@ def show_image(path: Path) -> None:
 def effects(
     blur_: bool,
     strength: int | None,
-    background: Path | None,
+    background: Path | str | None,
     loop: bool | None,
     no_background: bool,
     face: Path | None,
@@ -303,7 +314,10 @@ def effects(
         changes: dict[str, object] = {}
         if blur_:
             changes["background"] = Background.BLUR
-        if background is not None:
+        if isinstance(background, str):  # A web address.
+            changes["background"] = Background.VIDEO
+            changes["background_video"] = background
+        elif background is not None:
             import cv2  # Not for every command: slow to import.
 
             # (A GIF moves: as a video.)

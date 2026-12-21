@@ -17,12 +17,13 @@ import numpy as np
 from .. import logs
 from ..model import Background, Effects
 from ..video.frame import Frame, Size
-from . import models
+from . import models, web_video
 from .background import BackgroundVideo
 from .face import SWAPPERS, FaceParser, FaceSwap, NoFaceError
 from .matting import Matting
 from .models import EffectsUnavailable
 from .smiley import Smiley, UnknownSmileyError
+from .web_video import DownloadError
 
 log = logs.get(__name__)
 
@@ -77,9 +78,18 @@ def banner(frame: Frame, text: str) -> Frame:
 
 class Compositor:
     def __init__(
-        self, size: Size, models_dir: Path, *, gpu: bool, fps: int = 30, hwaccel: str = "none"
+        self,
+        size: Size,
+        models_dir: Path,
+        *,
+        gpu: bool,
+        fps: int = 30,
+        hwaccel: str = "none",
+        videos_dir: Path | None = None,
     ) -> None:
         self._size = size
+        # Where videos from the web are kept, once downloaded.
+        self._videos_dir = videos_dir or models_dir.parent / "videos"
         # For background videos: decoded at this rate, with this hardware.
         self._fps, self._hwaccel = fps, hwaccel
         self._models_dir = models_dir
@@ -153,6 +163,19 @@ class Compositor:
                 ),
             )
 
+    def _download_video(self, url: str) -> Path:
+        """Raises EffectsUnavailable (no yt-dlp), DownloadError."""
+        if (path := web_video.cached(self._videos_dir, url)) is not None:
+            return path
+        self._loading("Downloading the video…")
+        with logs.timed(log, "background.video.downloaded", url=url):
+            return web_video.download(
+                self._videos_dir,
+                url,
+                max_height=self._size[1],
+                progress=lambda percent: self._loading(f"Downloading the video: {percent:.0f}%"),
+            )
+
     def _load_parser(self, face_swap: FaceSwap) -> None:
         """Your exact face and mouth (on the GPU); else a square and an ellipse."""
         if face_swap.parser is not None:
@@ -185,17 +208,21 @@ class Compositor:
             video = None
         elif (
             video is None
-            or video.path != effects.background_video
+            or video.source != effects.background_video
             or video.loop != effects.background_loop
         ):
             assert effects.background_video is not None
+            path = effects.background_video
+            if web_video.is_url(path):
+                path = str(self._download_video(path))
             # Checked now (a file, with a video in it); played once shown.
             video = BackgroundVideo(
-                effects.background_video,
+                path,
                 loop=effects.background_loop,
                 size=self._size,
                 fps=self._fps,
                 hwaccel=self._hwaccel,
+                source=effects.background_video,
             )
         if effects.background == Background.IMAGE:
             assert effects.background_image is not None
@@ -333,6 +360,7 @@ __all__ = [
     "EffectsUnavailable",
     "NoFaceError",
     "UnknownSmileyError",
+    "DownloadError",
     "blur",
     "banner",
     "cover",

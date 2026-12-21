@@ -254,7 +254,8 @@ class Background(StrEnum):
 class Effects:
     background: Background = Background.NONE
     background_image: str | None = None
-    # A video behind you, looped (or played once, then its last frame).
+    # A video behind you, looped (or played once, then its last frame): a
+    # file, or a web address (YouTube...), downloaded with yt-dlp.
     background_video: str | None = None
     background_loop: bool = True
     # How blurry the background is, 1 to 100.

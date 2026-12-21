@@ -15,9 +15,22 @@ class BackgroundVideo:
     watches), the next `frame` starts it again, from the beginning.
     """
 
-    def __init__(self, path: str, *, loop: bool, size: Size, fps: int, hwaccel: str) -> None:
-        """Raises ValueError: no such file, or no video in it."""
+    def __init__(
+        self,
+        path: str,
+        *,
+        loop: bool,
+        size: Size,
+        fps: int,
+        hwaccel: str,
+        source: str | None = None,
+    ) -> None:
+        """Raises ValueError: no such file, or no video in it.
+
+        `source`: where the file comes from (a web address), else the file.
+        """
         self.path = path
+        self.source = source or path
         self.loop = loop
         self._file = Path(path).expanduser()
         if not self._file.is_file():

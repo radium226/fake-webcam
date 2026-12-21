@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLayout,
     QLineEdit,
@@ -167,6 +168,10 @@ class Popup(QWidget):
         )
         self._background_buttons[Background.IMAGE].clicked.connect(self._pick_background)
         self._background_buttons[Background.VIDEO].clicked.connect(self._pick_background_video)
+        web = QPushButton("YouTube…")
+        web.setToolTip("A video from the web as background (YouTube..., downloaded once)")
+        web.clicked.connect(self._pick_background_url)
+        row.addWidget(web)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Blur"))
@@ -358,6 +363,17 @@ class Popup(QWidget):
             self._change_effects(background=Background.VIDEO, background_video=path)
         else:
             self._sync_background()
+
+    def _pick_background_url(self) -> None:
+        url, ok = QInputDialog.getText(
+            self, "Background video", "Address of the video (YouTube...):"
+        )
+        url = url.strip()
+        if ok and url:
+            if not url.startswith(("http://", "https://")):
+                self.show_error(f"Not a web address: {url}")
+                return
+            self._change_effects(background=Background.VIDEO, background_video=url)
 
     def _sync_background(self) -> None:
         """The button of the background in use (after a cancelled pick)."""
