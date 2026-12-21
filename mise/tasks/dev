@@ -11,9 +11,14 @@ set -euo pipefail
 
 mkdir -p "${FAKE_WEBCAM_HOME}"
 
-# Write to the loopback device if the module is loaded, else to a preview window.
+# Write to the loopback device (loading the module if needed), else to a preview window.
 device="${FAKE_WEBCAM_DEVICE:-preview}"
 if [[ -z "${FAKE_WEBCAM_DEVICE:-}" ]]; then
+  if [[ ! -e /dev/video10 ]]; then
+    echo "No /dev/video10: loading v4l2loopback (sudo)…" >&2
+    mise run module:load || true
+    udevadm settle 2>/dev/null || true
+  fi
   if [[ -e /dev/video10 ]]; then
     device=/dev/video10
   else
