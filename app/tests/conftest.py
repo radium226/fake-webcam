@@ -15,6 +15,16 @@ import pytest
 from radium226.fake_webcam.client import FakeWebcamClient
 
 
+def daemon_env(home: Path) -> dict[str, str]:
+    """The environment of a test daemon: in `home`, and only its config.toml.
+
+    Without FAKE_WEBCAM_* settings from outside (mise.local.toml's camera, for
+    one), which would override the tests' own.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_WEBCAM_")}
+    return {**env, "FAKE_WEBCAM_HOME": str(home)}
+
+
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     # A camera that doesn't exist: tests must never turn on a real one.
@@ -26,7 +36,7 @@ def home(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def daemon(home: Path) -> Iterator[Path]:
-    env = {**os.environ, "FAKE_WEBCAM_HOME": str(home)}
+    env = daemon_env(home)
     process = subprocess.Popen([sys.executable, "-m", "radium226.fake_webcam", "daemon"], env=env)
     socket = home / "run" / "fake-webcam.sock"
     deadline = time.monotonic() + 10

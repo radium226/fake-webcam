@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from conftest import daemon_env
 
 from radium226.fake_webcam.client import FakeWebcamClient
 from radium226.fake_webcam.model import Source, SourceKind
@@ -105,7 +106,7 @@ def home(tmp_path: Path, real_microphone: str, ears: str) -> Path:
 
 @contextmanager
 def running_daemon(home: Path) -> Iterator[Path]:
-    env = {**os.environ, "FAKE_WEBCAM_HOME": str(home)}
+    env = daemon_env(home)
     for name in list(env):
         if name.startswith("FAKE_WEBCAM_") and name != "FAKE_WEBCAM_HOME":
             del env[name]  # e.g. FAKE_WEBCAM_AUDIO_NAME, set by mise
